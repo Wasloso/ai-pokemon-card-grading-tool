@@ -16,12 +16,24 @@ def main(argv: list[str] | None = None) -> int:
     
     parser.add_argument("image", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--corners", type=float, nargs=8,
+        metavar="N", help="Manual TL TR BR BL coordinates x y x y x y x y"
+    )
+    parser.add_argument("--rotate-180", action="store_true", help="Reverse card orientation")
     
     args = parser.parse_args(argv)
 
     try:
         image = load_image(args.image)
-        corners = detect_card_corners(image)
+        if args.corners is None:
+            corners = detect_card_corners(image)
+            geometry_source = "automatic"
+        else:
+            corners = np.asarray(args.corners, dtype=np.float32).reshape(4, 2)
+            geometry_source = "manual"
+        if args.rotate_180:
+            corners = np.roll(corners, -2, axis=0)
         rectified, matrix = rectify_card(image, corners)
         regions = extract_corner_regions(image, matrix)
 
@@ -50,8 +62,26 @@ def main(argv: list[str] | None = None) -> int:
         Image.fromarray(overlay).save(args.output / "outline.png")
         Image.fromarray(rectified).save(args.output / "rectified.png")
 
+        # Include original pixels outside the estimated outline for inspection
+        # This is only a preview, never the image used for centering
+        padding = 24
+        translation = np.array([
+            [1, 0, padding], [0, 1, padding], [0, 0, 1]
+        ], dtype=float)
+        height, width = rectified.shape[:2]
+        preview = cv2.warpPerspective(
+            image, translation @ matrix, (width + 2 * padding, height + 2 * padding)
+        )
+        cv2.rectangle(preview, (padding, padding),
+                      (padding + width - 1, padding + height - 1), (0, 255, 0), 1)
+        Image.fromarray(preview).save(args.output / "rectified_preview.png")
+
         report = {
             "scope": "geometry_and_corner_regions",
+            "geometry_source": geometry_source,
+            "geometry_status": "needs_review",
+            "rotation_180": args.rotate_180,
+            "preview_padding": padding,
             "corners": corners.tolist(),
             "homography": matrix.tolist(),
             "regions": {},
