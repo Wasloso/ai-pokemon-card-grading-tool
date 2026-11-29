@@ -195,12 +195,14 @@ def _find_candidates(mask: np.ndarray, lab: np.ndarray):
                 break
 
 # Find continuous straight boundaries near a coarse quadrilateral
-def _fit_outline(image: np.ndarray, points: np.ndarray) -> np.ndarray:
+def _fit_outline(image: np.ndarray, points: np.ndarray, radius: int | None = None) -> np.ndarray:
     lab = cv2.cvtColor(image, cv2.COLOR_RGB2LAB).astype(np.float32)
     lab = cv2.GaussianBlur(lab, (5, 5), 0)
     
     short_side = min(np.linalg.norm(np.roll(points, -1, axis=0) - points, axis=1))
-    radius = int(np.clip(short_side * 0.065, 9, 24))
+
+    if radius is None:
+        radius = int(np.clip(short_side * 0.065, 9, 24))
     offsets = np.arange(-radius, radius + 1, dtype=np.float32)
     
     lines = []
@@ -278,6 +280,19 @@ def _fit_outline(image: np.ndarray, points: np.ndarray) -> np.ndarray:
 
     return result
 
+# Refine the outline on original pixels in a narrow search band
+def _refine_native_outline(image: np.ndarray, points: np.ndarray, radius: int) -> np.ndarray:
+    h, w = image.shape[:2]
+    padding = radius + 8
+
+    left, top = np.maximum(np.floor(points.min(axis=0)).astype(int) - padding, 0)
+    right, bottom = np.minimum(np.ceil(points.max(axis=0)).astype(int) + padding + 1, [w, h])
+
+    origin = np.array([left, top], dtype=np.float32)
+    roi = image[top:bottom, left:right]
+
+    return _fit_outline(roi, points - origin, radius=radius) + origin
+
 # Return the best provisional outline for a single, fully visible card
 def detect_card_corners(image: np.ndarray) -> np.ndarray:
     if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
@@ -306,6 +321,16 @@ def detect_card_corners(image: np.ndarray) -> np.ndarray:
     
     if not candidates:
         raise ValueError("No plausible card outline found")
+    
     _, best = max(candidates, key=lambda item: item[0])
     best = _fit_outline(small, best)
-    return best * np.array([w / sw, h / sh], dtype=np.float32)
+
+    factors = np.array([w / sw, h / sh], dtype=np.float32)
+
+    if (sw, sh) == (w, h):
+        return best
+
+    best = (best + 0.5) * factors - 0.5
+    radius = int(np.clip(np.ceil(4 * factors.max()), 4, 16))
+
+    return _refine_native_outline(image, best, radius)
