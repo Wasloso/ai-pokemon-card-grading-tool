@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from card_grader.geometry import detect_card_corners, rectify_card
+from card_grader.geometry import detect_card_corners, rectify_card, refine_back_edge
 from card_grader.images import load_image
 from card_grader.regions import extract_corner_regions
 from card_grader.edge_quality import assess_edge_quality
@@ -30,16 +30,54 @@ def main(argv: list[str] | None = None) -> int:
     try:
         image = load_image(args.image)
         if args.corners is None:
-            corners = detect_card_corners(image)
+            corners = detect_card_corners(image, back=args.side == "back")
             geometry_source = "automatic"
         else:
             corners = np.asarray(args.corners, dtype=np.float32).reshape(4, 2)
             geometry_source = "manual"
         if args.rotate_180:
             corners = np.roll(corners, -2, axis=0)
+        
         rectified, matrix = rectify_card(image, corners)
-        regions = extract_corner_regions(image, matrix)
         edge_quality = assess_edge_quality(image, matrix)
+
+        if args.side == "back" and geometry_source == "automatic":
+            for i, name in enumerate(
+                ("top", "right", "bottom", "left")
+            ):
+                reasons = edge_quality["sides"][name]["reasons"]
+
+                if not {"edge_offset", "inconsistent_edge"}.intersection(reasons):
+                    continue
+
+                candidate = refine_back_edge(image, corners, i)
+
+                if np.array_equal(candidate, corners):
+                    continue
+
+                new_rectified, new_matrix = rectify_card(image, candidate)
+
+                new_quality = assess_edge_quality(image, new_matrix)
+
+                if new_quality["sides"][name]["status"] != "supported":
+                    continue
+
+                if any(
+                    old["status"] == "supported"
+                    and new_quality["sides"][key]["status"] != "supported"
+                    for key, old in edge_quality["sides"].items()
+                ):
+                    continue
+
+                corners, rectified, matrix = (
+                    candidate,
+                    new_rectified,
+                    new_matrix,
+                )
+
+                edge_quality = new_quality
+
+        regions = extract_corner_regions(image, matrix)
         
         centering = {
             "status": ("unsupported_layout" if args.side == "front" else "not_requested"),

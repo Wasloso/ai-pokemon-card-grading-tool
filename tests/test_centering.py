@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from card_grader.centering import measure_centering
+from card_grader.centering import measure_centering, draw_centering
 from card_grader.cli import main
 from card_grader.geometry import rectify_card
 
@@ -100,3 +100,34 @@ def test_cli_uncertain_outer_edge_is_provisional(tmp_path):
     assert report["edge_quality"]["status"] == "needs_review"
     assert report["centering"]["status"] == "measured"
     assert report["centering"]["provisional"] is True
+
+@pytest.mark.parametrize('sigma', [0, 1])
+def test_dark_desaturated_back(sigma):
+    image = np.full((880, 630, 3), (50, 49, 60), dtype=np.uint8)
+    image[25:845, 20:600] = (64, 63, 76)
+    if sigma:
+        image = cv2.GaussianBlur(image, (0, 0), sigma)
+    result = measure_centering(image)
+    assert result['status'] == 'measured'
+    np.testing.assert_allclose(result['horizontal'], [40, 60], atol=1.5)
+    np.testing.assert_allclose(result['vertical'], [41.67, 58.33], atol=1.5)
+
+
+def test_partial_reflection_on_border():
+    image = np.full((880, 630, 3), (50, 49, 60), dtype=np.uint8)
+    image[25:845, 20:600] = (64, 63, 76)
+    image[160:480, :20] = (58, 56, 60)
+    result = measure_centering(image)
+    assert result['status'] == 'measured'
+    np.testing.assert_allclose(result['horizontal'], [40, 60], atol=1.5)
+
+
+def test_draw_outer_and_inner_lines():
+    image = np.full((880, 630, 3), (30, 65, 155), dtype=np.uint8)
+    image[25:845, 20:600] = (220, 220, 210)
+    result = measure_centering(image)
+    overlay = draw_centering(image, result)
+    assert overlay[0, 10].tolist() == [255, 165, 0]
+    margin = round(result['sides']['top']['margin_px'])
+    assert overlay[margin, 315].tolist() == [0, 255, 0]
+    assert image[0, 10].tolist() == [30, 65, 155]

@@ -281,7 +281,7 @@ def _fit_outline(image: np.ndarray, points: np.ndarray, radius: int | None = Non
     return result
 
 # Refine each straight side using multiscale colour gradient
-def _fit_gradient_outline(image: np.ndarray, points: np.ndarray, radius: int) -> np.ndarray:
+def _fit_gradient_outline(image: np.ndarray, points: np.ndarray, radius: int, *, back: bool = False) -> np.ndarray:
     lab = cv2.cvtColor(image, cv2.COLOR_RGB2LAB).astype(np.float32)
     offsets = np.arange(-radius, radius + 1, dtype=np.float32)
     t = np.linspace(0.12, 0.88, 100, dtype=np.float32)
@@ -334,12 +334,33 @@ def _fit_gradient_outline(image: np.ndarray, points: np.ndarray, radius: int) ->
             & (u < len(offsets) - 2) & (v < len(offsets) - 2)
         )
 
+        expanded = False
+
+        if back and (not eligible.any() or scores[eligible].max() < 0.8 * scores.max()):
+            wider = (
+                peaks.ravel()
+                & (scores >= max(10.0, 0.8 * scores.max()))
+                & (lower >= 4.0)
+                & (coherence >= 0.65)
+                & (np.abs(u - v) <= 1.5 * radius)
+                & (offsets[u] <= radius // 2)
+                & (offsets[v] <= radius // 2)
+                & (u > 1)
+                & (v > 1)
+                & (u < len(offsets) - 2)
+                & (v < len(offsets) - 2)
+            )
+
+            if wider.any():
+                eligible = wider
+                expanded = True
+
         if not eligible.any():
             lines.append((a, edge))
             continue
 
         # Prefer an outward transition only if it has consistent evidence
-        utility = scores / (scores.max() + 1e-6) - 1.05 * shift / radius
+        utility = (scores / (scores.max() + 1e-6) - (0.25 if expanded else 1.05) * shift / radius)
         j = np.argmax(np.where(eligible, utility, -np.inf))
 
         # Follow the selected line locally; do not jump to another printed edge
@@ -384,7 +405,7 @@ def _fit_gradient_outline(image: np.ndarray, points: np.ndarray, radius: int) ->
     return result 
 
 # Refine the outline on original pixels in a narrow search band
-def _refine_native_outline(image: np.ndarray, points: np.ndarray, radius: int) -> np.ndarray:
+def _refine_native_outline(image: np.ndarray, points: np.ndarray, radius: int, *, back: bool = False) -> np.ndarray:
     h, w = image.shape[:2]
     padding = radius + 8
 
@@ -394,10 +415,10 @@ def _refine_native_outline(image: np.ndarray, points: np.ndarray, radius: int) -
     origin = np.array([left, top], dtype=np.float32)
     roi = image[top:bottom, left:right]
 
-    return _fit_gradient_outline(roi, points - origin, radius=radius) + origin
+    return _fit_gradient_outline(roi, points - origin, radius=radius, back=back) + origin
 
 # Return the best provisional outline for a single, fully visible card
-def detect_card_corners(image: np.ndarray) -> np.ndarray:
+def detect_card_corners(image: np.ndarray, *, back: bool = False) -> np.ndarray:
     if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
         raise ValueError("Expected an RGB uint8 image")
     
@@ -434,4 +455,161 @@ def detect_card_corners(image: np.ndarray) -> np.ndarray:
     short_side = min(np.linalg.norm(np.roll(best, -1, axis=0) - best, axis=1))
     radius = int(np.clip(np.ceil(0.05 * short_side), 12, 40))
 
-    return _refine_native_outline(image, best, radius)
+    return _refine_native_outline(image, best, radius, back=back)
+
+
+# Recover a strongly supported dark-blue outer edge on a lighter background
+def refine_back_edge(image: np.ndarray, points: np.ndarray, side: int,) -> np.ndarray:
+    a, b = points[side], points[(side + 1) % 4]
+    edge = b - a
+    length = float(np.linalg.norm(edge))
+
+    inward = np.array([-edge[1], edge[0]], dtype=np.float32) / length
+
+    short_side = min(
+        np.linalg.norm(np.roll(points, -1, axis=0) - points, axis=1,)
+    )
+
+    radius = int(
+        np.clip(np.ceil(0.10 * short_side), 20, 80)
+    )
+
+    t = np.linspace(0.12, 0.88, 100, dtype=np.float32)
+    offsets = np.arange(-radius, radius + 1, dtype=np.float32)
+
+    base = a + t[:, None] * edge
+    grid = (base[:, None, :] + offsets[None, :, None] * inward)
+
+    h, w = image.shape[:2]
+
+    inside = (
+        (grid >= 0) & (grid <= [w - 1, h - 1])
+    ).all(axis=(1, 2))
+
+    rgb = cv2.remap(
+        image,
+        grid[..., 0],
+        grid[..., 1],
+        cv2.INTER_LINEAR,
+    )
+
+    lab = cv2.cvtColor(
+        rgb.astype(np.float32) / 255,
+        cv2.COLOR_RGB2LAB,
+    )
+
+    light = cv2.GaussianBlur(
+        lab[..., 0], (0, 1), sigmaX=1.0
+    )
+
+    # Detect a transition from a light background to a dark card
+    contrast = light[:, :-8] - light[:, 8:]
+    peaks = np.argmax(contrast[:, 2:-8], axis=1) + 2
+
+    rows = np.arange(len(t))
+    positions = offsets[peaks + 4]
+    strength = contrast[rows, peaks]
+
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    inner = hsv[rows, peaks + 12]
+
+    good = (
+        inside
+        & (strength >= 18)
+        & (inner[:, 0] >= 90)
+        & (inner[:, 0] <= 150)
+        & (inner[:, 1] >= 25)
+        & (inner[:, 2] >= 20)
+    )
+
+    if good.mean() < 0.70:
+        return points
+
+    x, y = t[good] * length, positions[good]
+
+    i, j = np.triu_indices(len(x), k=1)
+
+    keep = x[j] - x[i] >= 0.30 * length
+    i, j = i[keep], j[keep]
+
+    if not len(i):
+        return points
+
+    slopes = (y[j] - y[i]) / (x[j] - x[i])
+    intercepts = y[i] - slopes * x[i]
+
+    errors = np.abs(
+        y[None, :]
+        - (
+            intercepts[:, None]
+            + slopes[:, None] * x
+        )
+    )
+
+    best = np.argmax((errors <= 3).sum(axis=1))
+    inliers = errors[best] <= 3
+
+    supported = np.zeros(len(t), dtype=bool)
+    supported[np.flatnonzero(good)[inliers]] = True
+
+    if supported.mean() < 0.70 or any(
+        part.mean() < 0.5
+        for part in np.array_split(supported, 3)
+    ):
+        return points
+
+    # Refine the selected line using Huber loss.
+    vx, vy, px, py = cv2.fitLine(
+        np.column_stack(
+            (x[inliers], y[inliers])
+        ).astype(np.float32),
+        cv2.DIST_HUBER,
+        0,
+        0.01,
+        0.01,
+    ).ravel()
+
+    if abs(vx) < 1e-6:
+        return points
+
+    ends = py + (np.array([0.0, length]) - px) * vy / vx
+
+    if (np.max(np.abs(ends)) > radius or np.max(np.abs(ends)) < 3):
+        return points
+
+    # Intersect the new line with unchanged adjacent sides
+    q = a + ends[0] * inward
+    direction = b + ends[1] * inward - q
+
+    result = points.copy()
+
+    for index, neighbor in (
+        (side, (side - 1) % 4),
+        ((side + 1) % 4, (side + 2) % 4),
+    ):
+        start = points[index]
+        v = points[neighbor] - start
+
+        try:
+            k = np.linalg.solve(
+                np.column_stack((direction, -v)),
+                start - q,
+            )[0]
+
+        except np.linalg.LinAlgError:
+            return points
+
+        result[index] = q + k * direction
+
+    if (
+        not np.isfinite(result).all()
+        or not cv2.isContourConvex(result)
+        or cv2.contourArea(result, oriented=True) <= 0
+        or ((result < 0) | (result >= [w, h])).any()
+        or np.max(
+            np.linalg.norm(result - points, axis=1)
+        ) > 1.5 * radius
+    ):
+        return points
+
+    return result
