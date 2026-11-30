@@ -138,13 +138,23 @@ def measure_centering(image: np.ndarray) -> dict:
         "units": "normalized_card_pixels",
     }
 
-def draw_centering(image: np.ndarray, result: dict) -> np.ndarray:
+
+def draw_centering(image: np.ndarray, result: dict, *, padding: int = 0) -> np.ndarray:
     overlay = image.copy()
     height, width = overlay.shape[:2]
-    cv2.rectangle(overlay, (0, 0), (width - 1, height - 1), (255, 165, 0), 1)
+
+    if padding < 0 or 2 * padding >= min(height, width):
+        raise ValueError("Invalid preview padding")
+
+    cv2.rectangle(overlay, (padding, padding),
+        (width - 1 - padding, height - 1 - padding),
+        (255, 165, 0), 1)
 
     for side in result.get("sides", {}).values():
         if side["status"] == "measured":
-            a, b = np.rint(side["line"]).astype(int)
+
+            a, b = np.rint(np.asarray(side["line"]) + padding).astype(int)
+
             cv2.line(overlay, tuple(a), tuple(b), (0, 255, 0), 2)
+
     return overlay

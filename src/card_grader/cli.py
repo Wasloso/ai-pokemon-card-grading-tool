@@ -128,6 +128,12 @@ def main(argv: list[str] | None = None) -> int:
         preview = cv2.warpPerspective(
             image, translation @ matrix, (width + 2 * padding, height + 2 * padding)
         )
+
+        if args.side == "back":
+            Image.fromarray(
+                draw_centering(preview, centering, padding=padding)).save(args.output / "centering_preview.png"
+            )
+
         cv2.rectangle(preview, (padding, padding),
                       (padding + width - 1, padding + height - 1), (0, 255, 0), 1)
         Image.fromarray(preview).save(args.output / "rectified_preview.png")
