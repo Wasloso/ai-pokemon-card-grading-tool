@@ -10,6 +10,8 @@ from PIL import Image
 from card_grader.geometry import detect_card_corners, rectify_card
 from card_grader.images import load_image
 from card_grader.regions import extract_corner_regions
+from card_grader.edge_quality import assess_edge_quality
+from card_grader.centering import draw_centering, measure_centering
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Analyze card geometry")
@@ -21,6 +23,7 @@ def main(argv: list[str] | None = None) -> int:
         metavar="N", help="Manual TL TR BR BL coordinates x y x y x y x y"
     )
     parser.add_argument("--rotate-180", action="store_true", help="Reverse card orientation")
+    parser.add_argument("--side", choices=("front", "back"), default=None)
     
     args = parser.parse_args(argv)
 
@@ -36,6 +39,21 @@ def main(argv: list[str] | None = None) -> int:
             corners = np.roll(corners, -2, axis=0)
         rectified, matrix = rectify_card(image, corners)
         regions = extract_corner_regions(image, matrix)
+        edge_quality = assess_edge_quality(image, matrix)
+        
+        centering = {
+            "status": ("unsupported_layout" if args.side == "front" else "not_requested"),
+            "horizontal": None,
+            "vertical": None
+        }
+
+        if args.side == "back":
+            centering = measure_centering(rectified)
+
+            centering["outer_edge_status"] = edge_quality["status"]
+
+            if centering["status"] in {"measured", "partial"}:
+                centering["provisional"] = (edge_quality["status"] != "supported")
 
         args.output.mkdir(parents=True, exist_ok=False)
 
@@ -76,10 +94,16 @@ def main(argv: list[str] | None = None) -> int:
                       (padding + width - 1, padding + height - 1), (0, 255, 0), 1)
         Image.fromarray(preview).save(args.output / "rectified_preview.png")
 
+        if args.side == "back":
+            Image.fromarray(draw_centering(rectified, centering)).save(args.output / "centering.png")
+
         report = {
             "scope": "geometry_and_corner_regions",
             "geometry_source": geometry_source,
             "geometry_status": "needs_review",
+            "edge_quality": edge_quality,
+            "card_side": args.side,
+            "centering": centering,
             "rotation_180": args.rotate_180,
             "preview_padding": padding,
             "corners": corners.tolist(),
@@ -107,7 +131,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Analysis failed: {exc}", file=sys.stderr)
         return 1
 
+
     print(f"Geometry results saved to {args.output}")
+
+    if edge_quality["status"] == "needs_review":
+        for name, side in edge_quality["sides"].items():
+            if side["reasons"]:
+                print(
+                    f"Edge review ({name}): "
+                    f"{', '.join(side['reasons'])}"
+                )
 
     return 0
 
