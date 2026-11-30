@@ -24,13 +24,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--rotate-180", action="store_true", help="Reverse card orientation")
     parser.add_argument("--side", choices=("front", "back"), default=None)
+    parser.add_argument("--full-detection", action="store_true", help="Always run the full outline cadidate search")
     
     args = parser.parse_args(argv)
 
     try:
         image = load_image(args.image)
+        detection = {"path": ("manual" if args.corners is not None else "unknown")}
+
         if args.corners is None:
-            corners = detect_card_corners(image, back=args.side == "back")
+            corners = detect_card_corners(image, back=args.side == "back", adaptive=not args.full_detection, diagnostics=detection)
             geometry_source = "automatic"
         else:
             corners = np.asarray(args.corners, dtype=np.float32).reshape(4, 2)
@@ -144,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
         report = {
             "scope": "geometry_and_corner_regions",
             "geometry_source": geometry_source,
+            "detection_path": detection["path"],
             "geometry_status": "needs_review",
             "edge_quality": edge_quality,
             "card_side": args.side,

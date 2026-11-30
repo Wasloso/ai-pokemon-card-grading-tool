@@ -1,5 +1,6 @@
 import cv2
 import numpy as np
+from card_grader.edge_quality import assess_edge_quality
 
 
 # Rectify a card from TL, TR, BR, BL corner points
@@ -417,46 +418,105 @@ def _refine_native_outline(image: np.ndarray, points: np.ndarray, radius: int, *
 
     return _fit_gradient_outline(roi, points - origin, radius=radius, back=back) + origin
 
+
 # Return the best provisional outline for a single, fully visible card
-def detect_card_corners(image: np.ndarray, *, back: bool = False) -> np.ndarray:
-    if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
+def detect_card_corners(image: np.ndarray, *, back: bool = False, adaptive: bool = True, diagnostics: dict | None = None) -> np.ndarray:
+    if (image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8):
         raise ValueError("Expected an RGB uint8 image")
-    
+
     h, w = image.shape[:2]
-    
+
     if min(h, w) < 20:
         raise ValueError("Image is too small")
-    
+
     scale = min(1.0, DETECTION_SIZE / max(h, w))
-    
-    sw, sh = max(1, round(w * scale)), max(1, round(h * scale))
+
+    sw, sh = (
+        max(1, round(w * scale)),
+        max(1, round(h * scale)),
+    )
+
     small = cv2.resize(image, (sw, sh), interpolation=cv2.INTER_AREA)
+
     lab = cv2.cvtColor(small, cv2.COLOR_RGB2LAB)
     score_image = cv2.GaussianBlur(lab, (9, 9), 0)
-    candidates = []
-    
-    for edges in _edge_maps(lab):
-        candidates.extend(_find_candidates(edges, score_image))
-    
-    try:
-        candidates.extend(_find_candidates(_foreground_mask(small), score_image))
-    except cv2.error:
-        pass
-    
-    if not candidates:
-        raise ValueError("No plausible card outline found")
-    
-    _, best = max(candidates, key=lambda item: item[0])
-    best = _fit_outline(small, best)
 
     factors = np.array([w / sw, h / sh], dtype=np.float32)
 
-    best = (best + 0.5) * factors - 0.5
-    short_side = min(np.linalg.norm(np.roll(best, -1, axis=0) - best, axis=1))
-    radius = int(np.clip(np.ceil(0.05 * short_side), 12, 40))
+    candidates = []
 
-    return _refine_native_outline(image, best, radius, back=back)
+    def refine(points: np.ndarray) -> np.ndarray:
+        best = _fit_outline(small, points)
+        best = (best + 0.5) * factors - 0.5
 
+        short_side = min(
+            np.linalg.norm(
+                np.roll(best, -1, axis=0) - best,
+                axis=1,
+            )
+        )
+
+        radius = int(np.clip(np.ceil(0.05 * short_side), 12, 40))
+
+        return _refine_native_outline(image, best, radius, back=back)
+
+    for edges in _edge_maps(lab):
+        candidates.extend(_find_candidates(edges, score_image))
+
+    canny_best = canny_refined = None
+
+    if adaptive and candidates:
+        _, canny_best = max(candidates, key=lambda item: item[0])
+
+        canny_refined = refine(canny_best)
+
+        if _strong_outline(image, canny_refined):
+
+            if diagnostics is not None:
+                diagnostics["path"] = "canny_only"
+
+            return canny_refined
+
+    try:
+        candidates.extend(
+            _find_candidates(
+                _foreground_mask(small),
+                score_image,
+            )
+        )
+
+    except cv2.error:
+        pass
+
+    if not candidates:
+        raise ValueError("No plausible card outline found")
+
+    if diagnostics is not None:
+        diagnostics["path"] = "full_search"
+
+    _, best = max(candidates, key=lambda item: item[0])
+
+    if (canny_best is not None and np.array_equal(best, canny_best)):
+        return canny_refined
+
+    return refine(best)
+
+# Require stronger evidence than the usual diagnostic thresholds
+def _strong_outline(image: np.ndarray, points: np.ndarray) -> bool:
+    try:
+        _, matrix = rectify_card(image, points)
+        quality = assess_edge_quality(image, matrix)
+    except (ValueError, cv2.error, np.linalg.LinAlgError):
+        return False
+
+    return all(
+        side["status"] == "supported"
+        and side["coverage"] >= 0.95
+        and side["median_contrast_lab"] >= 20.0
+        and side["max_fitted_offset_px"] <= 1.5
+        and side["median_fit_residual_px"] <= 1.0
+        for side in quality["sides"].values()
+    )
 
 # Recover a strongly supported dark-blue outer edge on a lighter background
 def refine_back_edge(image: np.ndarray, points: np.ndarray, side: int,) -> np.ndarray:
