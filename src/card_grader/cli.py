@@ -7,7 +7,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from card_grader.geometry import detect_card_corners, rectify_card, refine_back_edge
+from card_grader.geometry import detect_card_corners, rectify_card
+from card_grader.inner_guidance import recover_back_outline
 from card_grader.images import load_image
 from card_grader.regions import extract_corner_regions
 from card_grader.edge_quality import assess_edge_quality
@@ -25,6 +26,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rotate-180", action="store_true", help="Reverse card orientation")
     parser.add_argument("--side", choices=("front", "back"), default=None)
     parser.add_argument("--full-detection", action="store_true", help="Always run the full outline cadidate search")
+    parser.add_argument("--no-inner-guide", action="store_true", help="Disable inner-edge guided recovery")
     
     args = parser.parse_args(argv)
 
@@ -44,41 +46,14 @@ def main(argv: list[str] | None = None) -> int:
         rectified, matrix = rectify_card(image, corners)
         edge_quality = assess_edge_quality(image, matrix)
 
+        geometry_corrections = []
+
         if args.side == "back" and geometry_source == "automatic":
-            for i, name in enumerate(
-                ("top", "right", "bottom", "left")
-            ):
-                reasons = edge_quality["sides"][name]["reasons"]
-
-                if not {"edge_offset", "inconsistent_edge"}.intersection(reasons):
-                    continue
-
-                candidate = refine_back_edge(image, corners, i)
-
-                if np.array_equal(candidate, corners):
-                    continue
-
-                new_rectified, new_matrix = rectify_card(image, candidate)
-
-                new_quality = assess_edge_quality(image, new_matrix)
-
-                if new_quality["sides"][name]["status"] != "supported":
-                    continue
-
-                if any(
-                    old["status"] == "supported"
-                    and new_quality["sides"][key]["status"] != "supported"
-                    for key, old in edge_quality["sides"].items()
-                ):
-                    continue
-
-                corners, rectified, matrix = (
-                    candidate,
-                    new_rectified,
-                    new_matrix,
+            corners, rectified, matrix, edge_quality, geometry_corrections = (
+                recover_back_outline(image, corners, rectified, matrix, edge_quality,
+                    use_inner_guide=not args.no_inner_guide,
                 )
-
-                edge_quality = new_quality
+            )
 
         regions = extract_corner_regions(image, matrix)
         
@@ -148,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
             "scope": "geometry_and_corner_regions",
             "geometry_source": geometry_source,
             "detection_path": detection["path"],
+            "geometry_corrections": geometry_corrections,
             "geometry_status": "needs_review",
             "edge_quality": edge_quality,
             "card_side": args.side,
