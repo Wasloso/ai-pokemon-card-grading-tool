@@ -280,6 +280,109 @@ def _fit_outline(image: np.ndarray, points: np.ndarray, radius: int | None = Non
 
     return result
 
+# Refine each straight side using multiscale colour gradient
+def _fit_gradient_outline(image: np.ndarray, points: np.ndarray, radius: int) -> np.ndarray:
+    lab = cv2.cvtColor(image, cv2.COLOR_RGB2LAB).astype(np.float32)
+    offsets = np.arange(-radius, radius + 1, dtype=np.float32)
+    t = np.linspace(0.12, 0.88, 100, dtype=np.float32)
+    h, w = image.shape[:2]
+    lines = []
+
+    for i in range(4):
+        a, b = points[i], points[(i + 1) % 4]
+        edge = b - a
+        direction = edge / np.linalg.norm(edge)
+        inward = np.array([-direction[1], direction[0]])
+        base = a + t[:, None] * edge
+        grid = base[:, None, :] + offsets[None, :, None] * inward
+        profile = cv2.remap(
+            lab, grid[..., 0].astype(np.float32), grid[..., 1].astype(np.float32),
+            cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
+        )
+        gradients = []
+
+        for sigma in (1.0, 3.0):
+            smooth = cv2.GaussianBlur(profile, (0, 1), sigmaX=sigma)
+            gradients.append(np.gradient(smooth, axis=1) * sigma)
+
+        gradient = np.mean(gradients, axis=0)
+        strength = np.linalg.norm(gradient, axis=2)
+
+        # Search straight lines with independently shifted endpoints
+        u, v = np.meshgrid(np.arange(len(offsets)), np.arange(len(offsets)))
+        u, v = u.ravel(), v.ravel()
+        alpha = (t - t[0]) / (t[-1] - t[0])
+        indices = np.rint(u[:, None] * (1 - alpha) + v[:, None] * alpha).astype(int)
+        rows = np.arange(len(t))[None, :]
+        values = strength[rows, indices]
+        vectors = gradient[rows, indices]
+        median = np.median(values, axis=1)
+        lower = np.quantile(values, 0.25, axis=1)
+        coherence = np.linalg.norm(np.mean(vectors, axis=1), axis=1) / (
+            np.mean(values, axis=1) + 1e-6
+        )
+        scores = (median + lower) * (0.5 + 0.5 * coherence)
+        surface = scores.reshape(len(offsets), -1).astype(np.float32)
+        peaks = surface >= cv2.dilate(surface, np.ones((5, 5), np.uint8)) - 1e-5
+        shift = (offsets[u] + offsets[v]) / 2
+        eligible = (
+            peaks.ravel() & (scores >= max(2.0, 0.20 * scores.max()))
+            & (lower >= 0.8) & (coherence >= 0.40)
+            & (np.abs(u - v) <= radius // 2)
+            & (offsets[u] <= 6) & (offsets[v] <= 6)
+            & (u > 1) & (v > 1)
+            & (u < len(offsets) - 2) & (v < len(offsets) - 2)
+        )
+
+        if not eligible.any():
+            lines.append((a, edge))
+            continue
+
+        # Prefer an outward transition only if it has consistent evidence
+        utility = scores / (scores.max() + 1e-6) - 1.05 * shift / radius
+        j = np.argmax(np.where(eligible, utility, -np.inf))
+
+        # Follow the selected line locally; do not jump to another printed edge
+        chosen = indices[j]
+        nearby = np.clip(chosen[:, None] + np.arange(-2, 3), 1, len(offsets) - 2)
+        peak = nearby[np.arange(len(t)), np.argmax(strength[rows.T, nearby], axis=1)]
+        row = np.arange(len(t))
+        left = strength[row, peak - 1]
+        middle = strength[row, peak]
+        right = strength[row, peak + 1]
+        denominator = left - 2 * middle + right
+        delta = np.zeros_like(middle)
+        valid = denominator < -1e-5
+        delta[valid] = np.clip(0.5 * (left[valid] - right[valid]) / denominator[valid], -0.5, 0.5)
+        good = middle >= max(0.75, 0.35 * np.median(middle))
+        if good.sum() < 60:
+            lines.append((a, edge))
+            continue
+        samples = base + (offsets[peak] + delta)[:, None] * inward
+        vx, vy, x, y = cv2.fitLine(samples[good].astype(np.float32), cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
+        lines.append((np.array([x, y]), np.array([vx, vy])))
+
+    corners = []
+
+    for i in range(4):
+        q1, v1 = lines[i - 1]
+        q2, v2 = lines[i]
+
+        try:
+            k = np.linalg.solve(np.column_stack([v1, -v2]), q2 - q1)[0]
+        except np.linalg.LinAlgError:
+            return points
+        
+        corners.append(q1 + k * v1)
+
+    result = np.asarray(corners, dtype=np.float32)
+    if (not np.isfinite(result).all() or not cv2.isContourConvex(result)
+            or cv2.contourArea(result, oriented=True) <= 0
+            or ((result < 0) | (result >= [w, h])).any()
+            or np.max(np.linalg.norm(result - points, axis=1)) > 2 * radius):
+        return points
+    return result 
+
 # Refine the outline on original pixels in a narrow search band
 def _refine_native_outline(image: np.ndarray, points: np.ndarray, radius: int) -> np.ndarray:
     h, w = image.shape[:2]
@@ -291,7 +394,7 @@ def _refine_native_outline(image: np.ndarray, points: np.ndarray, radius: int) -
     origin = np.array([left, top], dtype=np.float32)
     roi = image[top:bottom, left:right]
 
-    return _fit_outline(roi, points - origin, radius=radius) + origin
+    return _fit_gradient_outline(roi, points - origin, radius=radius) + origin
 
 # Return the best provisional outline for a single, fully visible card
 def detect_card_corners(image: np.ndarray) -> np.ndarray:
@@ -327,10 +430,8 @@ def detect_card_corners(image: np.ndarray) -> np.ndarray:
 
     factors = np.array([w / sw, h / sh], dtype=np.float32)
 
-    if (sw, sh) == (w, h):
-        return best
-
     best = (best + 0.5) * factors - 0.5
-    radius = int(np.clip(np.ceil(4 * factors.max()), 4, 16))
+    short_side = min(np.linalg.norm(np.roll(best, -1, axis=0) - best, axis=1))
+    radius = int(np.clip(np.ceil(0.05 * short_side), 12, 40))
 
     return _refine_native_outline(image, best, radius)
