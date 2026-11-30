@@ -10,6 +10,18 @@ BACK_PROFILE = BorderProfile(
     min_coverage=0.65,
 )
 
+YELLOW_FRONT_PROFILE = BorderProfile(
+    max_margin=45,
+    min_contrast=5.0,
+)
+
+SILVER_FRONT_PROFILE = BorderProfile(
+    max_margin=40,
+    min_contrast=3.0,
+    min_coverage=0.60,
+    min_coherence=0.40,
+)
+
 def _blue_fraction(rgb: np.ndarray) -> float:
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     blue = (
@@ -19,6 +31,115 @@ def _blue_fraction(rgb: np.ndarray) -> float:
 
     return float(blue.mean())
 
+
+def _front_border_mask(rgb: np.ndarray, layout: str) -> np.ndarray:
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    h, s, v = cv2.split(hsv)
+
+    if layout == "yellow":
+        return ((h >= 12) & (h <= 40) & (s >= 115) & (v >= 100))
+
+    return (s <= 110) & (v >= 100)
+
+def _front_layout(image: np.ndarray) -> str | None:
+    strips = (
+        image[4:13, 114:516],
+        image[158:722, -13:-4],
+        image[-13:-4, 114:516],
+        image[158:722, 4:13],
+    )
+
+    supported = [
+        layout
+        for layout in ("yellow", "silver")
+        if sum(
+            float(_front_border_mask(strip, layout).mean()) >= 0.65
+            for strip in strips
+        ) >= 3
+    ]
+
+    return supported[0] if len(supported) == 1 else None
+
+
+def _front_candidate_check(rgb: np.ndarray, peaks: np.ndarray, layout: str) -> np.ndarray:
+    lab = cv2.cvtColor(rgb.astype(np.float32) / 255, cv2.COLOR_RGB2LAB)
+
+    valid = ((peaks >= 5) & (peaks + 5 < rgb.shape[1]))
+    peaks = np.clip(peaks, 5, rgb.shape[1] - 6)
+    rows = np.arange(len(peaks))[:, None]
+
+    reference = np.median(lab[:, 1:6], axis=1)
+
+    before = np.median(
+        lab[rows, peaks[:, None] + np.arange(-5, -2)],
+        axis=1,
+    )
+
+    after = np.median(
+        lab[rows, peaks[:, None] + np.arange(3, 6)],
+        axis=1,
+    )
+
+    before_error = np.linalg.norm(
+        before[:, 1:] - reference[:, 1:],
+        axis=1,
+    )
+
+    after_error = np.linalg.norm(
+        after[:, 1:] - reference[:, 1:],
+        axis=1,
+    )
+
+    if layout == "yellow":
+        mask = _front_border_mask(rgb, layout)
+
+        yellow_before = mask[rows, peaks[:, None] + np.arange(-5, -2)]
+
+        return (
+            valid
+            & (yellow_before.mean(axis=1) >= 2 / 3)
+            & (before_error <= 22)
+            & (after_error >= before_error + 3)
+        )
+
+    return (valid & (before_error <= 18) & (after_error >= before_error - 4))
+
+# Estimate centering for conventional yellow/silver-bordered fronts
+def measure_front_centering(image: np.ndarray) -> dict:
+    if image.shape != (880, 630, 3) or image.dtype != np.uint8:
+        raise ValueError(
+            "Expected a 630 x 880 RGB uint8 rectified card"
+        )
+
+    layout = _front_layout(image)
+
+    if layout is None:
+        return {
+            "status": "unsupported_layout",
+            "layout": None,
+            "horizontal": None,
+            "vertical": None,
+            "sides": {},
+        }
+
+    profile = (
+        YELLOW_FRONT_PROFILE
+        if layout == "yellow"
+        else SILVER_FRONT_PROFILE
+    )
+
+    result = measure_borders(
+        image,
+        profile=profile,
+        method=f"{layout}_front_profiles_v1",
+        candidate_check=lambda rgb, peaks: _front_candidate_check(
+            rgb, peaks, layout
+        ),
+    )
+
+    result["layout"] = layout
+
+    return result
 
 # Validate the layout of a standard card back
 def _back_layout_supported(image: np.ndarray) -> bool:

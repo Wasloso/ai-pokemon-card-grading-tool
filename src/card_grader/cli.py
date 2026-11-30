@@ -12,7 +12,7 @@ from card_grader.inner_guidance import recover_back_outline
 from card_grader.images import load_image
 from card_grader.regions import extract_corner_regions
 from card_grader.edge_quality import assess_edge_quality
-from card_grader.centering import draw_centering, measure_centering
+from card_grader.centering import draw_centering, measure_centering, measure_front_centering
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Analyze card geometry")
@@ -63,13 +63,22 @@ def main(argv: list[str] | None = None) -> int:
             "vertical": None
         }
 
-        if args.side == "back":
-            centering = measure_centering(rectified)
+        if args.side in {"back", "front"}:
+            centering = (
+                measure_centering(rectified)
+                if args.side == "back"
+                else measure_front_centering(rectified)
+            )
 
             centering["outer_edge_status"] = edge_quality["status"]
 
             if centering["status"] in {"measured", "partial"}:
                 centering["provisional"] = (edge_quality["status"] != "supported")
+
+        show_centering = args.side == "back" or (
+            args.side == "front"
+            and centering["status"] != "unsupported_layout"
+        )
 
         args.output.mkdir(parents=True, exist_ok=False)
 
@@ -107,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
             image, translation @ matrix, (width + 2 * padding, height + 2 * padding)
         )
 
-        if args.side == "back":
+        if show_centering:
             Image.fromarray(
                 draw_centering(preview, centering, padding=padding)).save(args.output / "centering_preview.png"
             )
@@ -116,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
                       (padding + width - 1, padding + height - 1), (0, 255, 0), 1)
         Image.fromarray(preview).save(args.output / "rectified_preview.png")
 
-        if args.side == "back":
+        if show_centering:
             Image.fromarray(draw_centering(rectified, centering)).save(args.output / "centering.png")
 
         report = {

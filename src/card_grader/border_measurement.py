@@ -8,12 +8,17 @@ import numpy as np
 SIDE_NAMES = ("top", "right", "bottom", "left")
 BorderCheck = Callable[[np.ndarray], bool]
 
+CandidateCheck = Callable[
+    [np.ndarray, np.ndarray], np.ndarray
+]
+
 @dataclass(frozen=True)
 class BorderProfile:
     min_margin: int = 10
     max_margin: int = 55
     min_contrast: float = 4.0
     min_coverage: float = 0.65
+    min_coherence: float = 0.50
 
     def __post_init__(self) -> None:
         if not 10 <= self.min_margin <= self.max_margin <= 314:
@@ -22,10 +27,12 @@ class BorderProfile:
             raise ValueError("Contrast must be positive and finite")
         if not 0 < self.min_coverage <= 1:
             raise ValueError("Coverage must be in (0, 1]")
+        if not 0 <= self.min_coherence <= 1:
+            raise ValueError("Coherence must be in [0, 1]")
 
 
 def _measure_side(image: np.ndarray, a: np.ndarray, b: np.ndarray,
-    profile: BorderProfile, side_check: BorderCheck | None, rejection_reason: str,
+    profile: BorderProfile, side_check: BorderCheck | None, rejection_reason: str, candidate_check: CandidateCheck | None
 ) -> dict:
     edge = b - a
     length = float(np.linalg.norm(edge))
@@ -56,6 +63,10 @@ def _measure_side(image: np.ndarray, a: np.ndarray, b: np.ndarray,
         nearby = np.arange(p - 4, p + 5)
         peaks = nearby[np.argmax(contrast[:, nearby], axis=1)]
         good = contrast[np.arange(len(t)), peaks] >= profile.min_contrast
+
+        if candidate_check is not None:
+            good &= candidate_check(rgb, peaks)
+
         vectors = difference[np.arange(len(t)), peaks - 3]
 
         if good.any():
@@ -64,7 +75,7 @@ def _measure_side(image: np.ndarray, a: np.ndarray, b: np.ndarray,
                 np.linalg.norm(v, axis=1).mean() + 1e-6
             )
 
-            if coherence < 0.50:
+            if coherence < profile.min_coherence:
                 continue
 
         if good.mean() < profile.min_coverage or any(
@@ -126,6 +137,7 @@ def measure_borders(
     method: str,
     layout_check: BorderCheck | None = None,
     side_check: BorderCheck | None = None,
+    candidate_check: CandidateCheck | None = None,
     rejection_reason: str = "border_not_supported",
 ) -> dict:
     if image.shape != (880, 630, 3) or image.dtype != np.uint8:
@@ -141,7 +153,7 @@ def measure_borders(
         sides = {
             name: _measure_side(
                 image, corners[i], corners[(i + 1) % 4],
-                profile, side_check, rejection_reason,
+                profile, side_check, rejection_reason, candidate_check
             )
             for i, name in enumerate(SIDE_NAMES)
         }
