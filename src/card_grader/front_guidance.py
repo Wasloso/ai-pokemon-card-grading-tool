@@ -149,7 +149,7 @@ def recover_front_outline(
     if not {"edge_offset", "inconsistent_edge"}.intersection(old["reasons"]):
         return corners, rectified, matrix, quality, []
     
-    before = measure_front_centering(rectified)
+    before = measure_front_centering(rectified, recover_weak=False)
     layout = before.get("layout")
     
     if layout not in {"yellow", "silver"}:
@@ -166,7 +166,7 @@ def recover_front_outline(
     
     if any(new_quality["sides"][key]["status"] != "supported" for key in SIDE_NAMES if key != name):
         return corners, rectified, matrix, quality, []
-    after = measure_front_centering(new_rectified)
+    after = measure_front_centering(new_rectified, recover_weak=False)
     
     if after.get("layout") != layout or after["sides"][name]["status"] != "measured":
         return corners, rectified, matrix, quality, []

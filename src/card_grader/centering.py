@@ -1,6 +1,7 @@
 import cv2
 import numpy as np
 
+from dataclasses import replace
 from card_grader.border_measurement import BorderProfile, measure_borders
 
 BACK_PROFILE = BorderProfile(
@@ -105,7 +106,7 @@ def _front_candidate_check(rgb: np.ndarray, peaks: np.ndarray, layout: str) -> n
     return (valid & (before_error <= 18) & (after_error >= before_error - 4))
 
 # Estimate centering for conventional yellow/silver-bordered fronts
-def measure_front_centering(image: np.ndarray) -> dict:
+def measure_front_centering(image: np.ndarray, *, recover_weak: bool = True) -> dict:
     if image.shape != (880, 630, 3) or image.dtype != np.uint8:
         raise ValueError(
             "Expected a 630 x 880 RGB uint8 rectified card"
@@ -128,16 +129,32 @@ def measure_front_centering(image: np.ndarray) -> dict:
         else SILVER_FRONT_PROFILE
     )
 
+    weak_enabled = layout == "silver" and recover_weak
+
+    if weak_enabled:
+        profile = replace(
+            profile,
+            recover_weak_edges=True,
+        )
+
+    version = "v2" if weak_enabled else "v1"
+
     result = measure_borders(
         image,
         profile=profile,
-        method=f"{layout}_front_profiles_v1",
+        method=f"{layout}_front_profiles_{version}",
         candidate_check=lambda rgb, peaks: _front_candidate_check(
             rgb, peaks, layout
         ),
     )
 
     result["layout"] = layout
+
+    if any(
+        side.get("measurement_source") == "weak_edge_recovery"
+        for side in result["sides"].values()
+    ):
+        result["provisional"] = True
 
     return result
 

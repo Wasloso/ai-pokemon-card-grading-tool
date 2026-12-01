@@ -78,7 +78,10 @@ def main(argv: list[str] | None = None) -> int:
             centering["outer_edge_status"] = edge_quality["status"]
 
             if centering["status"] in {"measured", "partial"}:
-                centering["provisional"] = (edge_quality["status"] != "supported")
+                centering["provisional"] = (
+                    centering.get("provisional", False)
+                    or edge_quality["status"] != "supported"
+                )
 
         show_centering = args.side == "back" or (
             args.side == "front"

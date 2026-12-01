@@ -19,6 +19,7 @@ class BorderProfile:
     min_contrast: float = 4.0
     min_coverage: float = 0.65
     min_coherence: float = 0.50
+    recover_weak_edges: bool = False
 
     def __post_init__(self) -> None:
         if not 10 <= self.min_margin <= self.max_margin <= 314:
@@ -108,6 +109,12 @@ def _measure_side(image: np.ndarray, a: np.ndarray, b: np.ndarray,
         )
 
     if not candidates:
+        if profile.recover_weak_edges and candidate_check is not None:
+            recovered = _recover_weak_side(rgb, a, b, t, offsets, profile, candidate_check)
+
+            if recovered is not None:
+                return recovered
+            
         return {"status": "unavailable", "reason": "no_consistent_inner_edge"}
 
     candidates.sort(key=lambda c: c[0], reverse=True)
@@ -127,6 +134,108 @@ def _measure_side(image: np.ndarray, a: np.ndarray, b: np.ndarray,
         "median_fit_residual_px": residual,
         "skew_px": float(ends[1] - ends[0]),
         "line": line.tolist(),
+    }
+
+def _recover_weak_side(rgb: np.ndarray, a: np.ndarray, b: np.ndarray, t: np.ndarray,
+                       offsets: np.ndarray, profile: BorderProfile, candidate_check: CandidateCheck) -> dict | None:
+    edge = b - a
+    length = float(np.linalg.norm(edge))
+    inward = np.array([-edge[1], edge[0]]) / length
+
+    lab = cv2.cvtColor(rgb.astype(np.float32) / 255, cv2.COLOR_RGB2LAB)
+    lab = cv2.GaussianBlur(lab, (0, 0), sigmaX=1.0, sigmaY=2.0)
+    
+    narrow = np.zeros(lab.shape[:2], dtype=np.float32)
+    wide = np.zeros_like(narrow)
+    delta = lab[:, 6:] - lab[:, :-6]
+    narrow[:, 3:-3] = np.linalg.norm(delta, axis=2)
+    wide[:, 5:-5] = np.linalg.norm(lab[:, 10:] - lab[:, :-10], axis=2)
+    strength = np.median(wide, axis=0)
+    rows = np.arange(len(t))
+    candidates = []
+    
+    for p in np.flatnonzero(
+        (offsets >= profile.min_margin) & (offsets <= profile.max_margin)
+    ):
+        if strength[p] < 3.0 or strength[p] < max(strength[p - 2:p + 3]):
+            continue
+        nearby = np.arange(p - 4, p + 5)
+        peaks = nearby[np.argmax(narrow[:, nearby], axis=1)]
+        good = (
+            (narrow[rows, peaks] >= 2.0)
+            & (wide[rows, peaks] >= 3.0)
+            & candidate_check(rgb, peaks)
+        )
+
+        if good.mean() < 0.65:
+            continue
+        
+        x = t * length
+        y = offsets[peaks]
+        samples = np.column_stack((x[good], y[good])).astype(np.float32)
+        vx, vy, px, py = cv2.fitLine(samples, cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
+        
+        if abs(vx) < 1e-6:
+            continue
+
+        fitted = py + (x - px) * vy / vx
+        inliers = good & (np.abs(y - fitted) <= 2.5)
+        
+        if inliers.mean() < 0.65 or any(
+            part.mean() < 0.50 for part in np.array_split(inliers, 3)
+        ):
+            continue
+
+        vectors = delta[rows[inliers], peaks[inliers] - 3]
+        coherence = np.linalg.norm(vectors.mean(axis=0)) / (
+            np.linalg.norm(vectors, axis=1).mean() + 1e-6
+        )
+        if coherence < profile.min_coherence:
+            continue
+        samples = np.column_stack((x[inliers], y[inliers])).astype(np.float32)
+        vx, vy, px, py = cv2.fitLine(
+            samples, cv2.DIST_HUBER, 0, 0.01, 0.01
+        ).ravel()
+        if abs(vx) < 1e-6:
+            continue
+        ends = py + (np.array([0.0, length]) - px) * vy / vx
+        residuals = np.abs(y - (py + (x - px) * vy / vx))
+        inliers &= residuals <= 2.5
+        if inliers.mean() < 0.65 or any(
+            part.mean() < 0.50 for part in np.array_split(inliers, 3)
+        ):
+            continue
+        residual = float(np.median(residuals[inliers]))
+        if (
+            residual > 1.5
+            or abs(ends[1] - ends[0]) > 12
+            or ((ends < profile.min_margin) | (ends > profile.max_margin)).any()
+        ):
+            continue
+        score = float(strength[p]) * float(inliers.mean())
+        candidates.append((score, ends, float(inliers.mean()), residual))
+
+    if not candidates:
+        return None
+    
+    candidates.sort(key=lambda c: c[0], reverse=True)
+    score, ends, coverage, residual = candidates[0]
+    
+    if any(c[0] >= 0.8 * score and abs(c[1].mean() - ends.mean()) >= 6
+           for c in candidates[1:]):
+        return None
+    
+    return {
+        "status": "measured",
+        "margin_px": float(ends.mean()),
+        "coverage": coverage,
+        "median_fit_residual_px": residual,
+        "skew_px": float(ends[1] - ends[0]),
+        "line": [
+            (a + ends[0] * inward).tolist(),
+            (b + ends[1] * inward).tolist(),
+        ],
+        "measurement_source": "weak_edge_recovery",
     }
 
 # Measure borders using optional layout and sampled-profile validators
