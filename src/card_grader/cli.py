@@ -9,6 +9,7 @@ from PIL import Image
 
 from card_grader.geometry import detect_card_corners, rectify_card
 from card_grader.inner_guidance import recover_back_outline
+from card_grader.front_guidance import recover_front_outline
 from card_grader.images import load_image
 from card_grader.regions import extract_corner_regions
 from card_grader.edge_quality import assess_edge_quality
@@ -53,6 +54,10 @@ def main(argv: list[str] | None = None) -> int:
                 recover_back_outline(image, corners, rectified, matrix, edge_quality,
                     use_inner_guide=not args.no_inner_guide,
                 )
+            )
+        elif (args.side == "front" and geometry_source == "automatic" and not args.no_inner_guide):
+            corners, rectified, matrix, edge_quality, geometry_corrections = (
+                recover_front_outline(image, corners, rectified, matrix, edge_quality)
             )
 
         regions = extract_corner_regions(image, matrix)
