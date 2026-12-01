@@ -14,6 +14,7 @@ from card_grader.images import load_image
 from card_grader.regions import extract_corner_regions
 from card_grader.edge_quality import assess_edge_quality
 from card_grader.centering import draw_centering, measure_centering, measure_front_centering
+from card_grader.card_layout import classify_layout
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Analyze card geometry")
@@ -83,6 +84,10 @@ def main(argv: list[str] | None = None) -> int:
                     or edge_quality["status"] != "supported"
                 )
 
+        layout_assessment = classify_layout(
+            rectified, args.side
+        )
+
         show_centering = args.side == "back" or (
             args.side == "front"
             and centering["status"] != "unsupported_layout"
@@ -144,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
             "geometry_status": "needs_review",
             "edge_quality": edge_quality,
             "card_side": args.side,
+            "layout_assessment": layout_assessment,
             "centering": centering,
             "rotation_180": args.rotate_180,
             "preview_padding": padding,

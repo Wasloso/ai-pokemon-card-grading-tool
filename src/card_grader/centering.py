@@ -3,6 +3,7 @@ import numpy as np
 
 from dataclasses import replace
 from card_grader.border_measurement import BorderProfile, measure_borders
+from card_grader.card_layout import border_mask, classify_layout
 
 BACK_PROFILE = BorderProfile(
     min_margin=10,
@@ -24,43 +25,10 @@ SILVER_FRONT_PROFILE = BorderProfile(
 )
 
 def _blue_fraction(rgb: np.ndarray) -> float:
-    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
-    blue = (
-        (hsv[..., 0] >= 90) & (hsv[..., 0] <= 150)
-        & (hsv[..., 1] >= 25) & (hsv[..., 2] >= 20)
-    )
-
-    return float(blue.mean())
-
-
-def _front_border_mask(rgb: np.ndarray, layout: str) -> np.ndarray:
-    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
-    h, s, v = cv2.split(hsv)
-
-    if layout == "yellow":
-        return ((h >= 12) & (h <= 40) & (s >= 115) & (v >= 100))
-
-    return (s <= 110) & (v >= 100)
+    return float(border_mask(rgb, "blue").mean())
 
 def _front_layout(image: np.ndarray) -> str | None:
-    strips = (
-        image[4:13, 114:516],
-        image[158:722, -13:-4],
-        image[-13:-4, 114:516],
-        image[158:722, 4:13],
-    )
-
-    supported = [
-        layout
-        for layout in ("yellow", "silver")
-        if sum(
-            float(_front_border_mask(strip, layout).mean()) >= 0.65
-            for strip in strips
-        ) >= 3
-    ]
-
-    return supported[0] if len(supported) == 1 else None
-
+    return classify_layout(image, "front")["candidate"]
 
 def _front_candidate_check(rgb: np.ndarray, peaks: np.ndarray, layout: str) -> np.ndarray:
     lab = cv2.cvtColor(rgb.astype(np.float32) / 255, cv2.COLOR_RGB2LAB)
@@ -92,8 +60,7 @@ def _front_candidate_check(rgb: np.ndarray, peaks: np.ndarray, layout: str) -> n
     )
 
     if layout == "yellow":
-        mask = _front_border_mask(rgb, layout)
-
+        mask = border_mask(rgb, layout)
         yellow_before = mask[rows, peaks[:, None] + np.arange(-5, -2)]
 
         return (
@@ -160,17 +127,7 @@ def measure_front_centering(image: np.ndarray, *, recover_weak: bool = True) -> 
 
 # Validate the layout of a standard card back
 def _back_layout_supported(image: np.ndarray) -> bool:
-    strips = (
-        image[4:13, 114:516],
-        image[158:722, -13:-4],
-        image[-13:-4, 114:516],
-        image[158:722, 4:13],
-    )
-
-    return sum(
-        _blue_fraction(strip) >= 0.5
-        for strip in strips
-    ) >= 2
+    return classify_layout(image, "back")["candidate"] == "blue"
 
 # Validate the border colour of an individual side
 def _back_side_supported(rgb: np.ndarray) -> bool:
