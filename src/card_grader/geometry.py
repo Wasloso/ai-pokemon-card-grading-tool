@@ -3,10 +3,10 @@ import numpy as np
 from card_grader.edge_quality import assess_edge_quality
 
 
-# Rectify a card from TL, TR, BR, BL corner points
-def rectify_card(
+# Compute the homography without resampling the image
+def _card_homography(
     image: np.ndarray, corners: np.ndarray, width: int = 630, height: int = 880
-) -> tuple[np.ndarray, np.ndarray]:
+) -> np.ndarray:
     points = np.asarray(corners, dtype=np.float32)
 
     if points.shape != (4, 2) or not np.isfinite(points).all():
@@ -28,7 +28,14 @@ def rectify_card(
         dtype=np.float32,
     )
 
-    matrix = cv2.getPerspectiveTransform(points, target)
+    return cv2.getPerspectiveTransform(points, target)
+
+
+# Rectify a card from TL, TR, BR, BL corner points
+def rectify_card(
+    image: np.ndarray, corners: np.ndarray, width: int = 630, height: int = 880
+) -> tuple[np.ndarray, np.ndarray]:
+    matrix = _card_homography(image, corners, width, height)
     rectified = cv2.warpPerspective(image, matrix, (width, height))
 
     return rectified, matrix
@@ -504,7 +511,7 @@ def detect_card_corners(image: np.ndarray, *, back: bool = False, adaptive: bool
 # Require stronger evidence than the usual diagnostic thresholds
 def _strong_outline(image: np.ndarray, points: np.ndarray) -> bool:
     try:
-        _, matrix = rectify_card(image, points)
+        matrix = _card_homography(image, points)
         quality = assess_edge_quality(image, matrix)
     except (ValueError, cv2.error, np.linalg.LinAlgError):
         return False

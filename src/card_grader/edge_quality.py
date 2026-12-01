@@ -13,13 +13,53 @@ MAX_WIDTH = 8.0
 MAX_AMBIGUITY = 0.30
 
 
+# Vectorized transition width and ambiguity evaluation
+def _transition_metrics(strength: np.ndarray, peak: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    columns = np.arange(strength.shape[1])[None, :]
+    peak = peak[:, None]
+    height = np.take_along_axis(strength, peak, axis=1)
+    below_half = strength < height / 2
+
+    left = np.max(
+        np.where(
+            below_half & (columns < peak),
+            columns,
+            -1,
+        ),
+        axis=1,
+    )
+
+    right = np.min(
+        np.where(
+            below_half & (columns > peak),
+            columns,
+            strength.shape[1],
+        ),
+        axis=1,
+    )
+
+    widths = right - left - 1
+
+    # Detect competing transitions outside the main peak
+    other = (
+        (np.abs(columns - peak) >= 5)
+        & (columns >= 3)
+        & (columns < strength.shape[1] - 3)
+    )
+
+    competing = np.any(
+        other & (strength >= 0.8 * height),
+        axis=1,
+    )
+
+    return widths, competing
+
 def assess_edge_quality(
     image: np.ndarray,
     matrix: np.ndarray,
     width: int = 630,
     height: int = 880,
 ) -> dict:
-    """Check the final outline using profiles from the original image."""
     inverse = np.linalg.inv(matrix)
 
     t = np.linspace(
@@ -161,43 +201,11 @@ def assess_edge_quality(
                     reasons.append("inconsistent_edge")
             else:
                 reasons.append("unstable_fit")
-
-            widths = []
-            competing = []
-
-            # Evaluate blur and competing boundaries
-            for k in np.flatnonzero(good):
-                p = peak[k]
-                values = strength[k]
-                half = values[p] / 2
-
-                lo = hi = p
-
-                while lo > 0 and values[lo - 1] >= half:
-                    lo -= 1
-
-                while (
-                    hi < len(offsets) - 1
-                    and values[hi + 1] >= half
-                ):
-                    hi += 1
-
-                widths.append(hi - lo + 1)
-
-                other = (
-                    np.abs(np.arange(len(offsets)) - p) >= 5
-                )
-
-                other[:3] = False
-                other[-3:] = False
-
-                competing.append(
-                    bool(
-                        np.any(
-                            values[other] >= 0.8 * values[p]
-                        )
-                    )
-                )
+            
+            widths, competing = _transition_metrics(
+                strength[good],
+                peak[good],
+            )
 
             span = float(np.median(widths))
             ambiguity = float(np.mean(competing))
