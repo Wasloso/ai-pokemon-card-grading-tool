@@ -15,6 +15,7 @@ from card_grader.regions import extract_corner_regions
 from card_grader.edge_quality import assess_edge_quality
 from card_grader.centering import draw_centering, measure_centering, measure_front_centering
 from card_grader.card_layout import classify_layout
+from card_grader.damage_regions import extract_damage_regions
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Analyze card geometry")
@@ -29,6 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--side", choices=("front", "back"), default=None)
     parser.add_argument("--full-detection", action="store_true", help="Always run the full outline cadidate search")
     parser.add_argument("--no-inner-guide", action="store_true", help="Disable inner-edge guided recovery")
+    parser.add_argument("--damage-regions", action="store_true", help="Export nominal corner damage masks")
     
     args = parser.parse_args(argv)
 
@@ -61,7 +63,17 @@ def main(argv: list[str] | None = None) -> int:
                 recover_front_outline(image, corners, rectified, matrix, edge_quality)
             )
 
-        regions = extract_corner_regions(image, matrix)
+        damage_regions = None
+
+        if args.damage_regions:
+            damage_regions = extract_damage_regions(image, matrix)
+
+            regions = {
+                name: region.crop
+                for name, region in damage_regions.items()
+            }
+        else:
+            regions = extract_corner_regions(image, matrix)
         
         centering = {
             "status": ("unsupported_layout" if args.side == "front" else "not_requested"),
@@ -142,32 +154,61 @@ def main(argv: list[str] | None = None) -> int:
             Image.fromarray(draw_centering(rectified, centering)).save(args.output / "centering.png")
 
         report = {
-            "scope": "geometry_and_corner_regions",
-            "geometry_source": geometry_source,
-            "detection_path": detection["path"],
-            "geometry_corrections": geometry_corrections,
-            "geometry_status": "needs_review",
-            "edge_quality": edge_quality,
-            "card_side": args.side,
-            "layout_assessment": layout_assessment,
-            "centering": centering,
-            "rotation_180": args.rotate_180,
-            "preview_padding": padding,
-            "corners": corners.tolist(),
-            "homography": matrix.tolist(),
-            "regions": {},
-        }
+                    "scope": "geometry_and_corner_regions",
+                    "geometry_source": geometry_source,
+                    "detection_path": detection["path"],
+                    "geometry_corrections": geometry_corrections,
+                    "geometry_status": "needs_review",
+                    "edge_quality": edge_quality,
+                    "card_side": args.side,
+                    "layout_assessment": layout_assessment,
+                    "centering": centering,
+                    "rotation_180": args.rotate_180,
+                    "preview_padding": padding,
+                    "corners": corners.tolist(),
+                    "homography": matrix.tolist(),
+                    "regions": {},
+                }
 
         for name, region in regions.items():
-            filename = f"{name}.png"
+                    filename = f"{name}.png"
+        
+                    Image.fromarray(region.image).save(args.output / filename)
+        
+                    report["regions"][name] = {
+                        "file": filename,
+                        "bounds": region.bounds,
+                        "clipped": region.clipped
+                    }
 
-            Image.fromarray(region.image).save(args.output / filename)
+        if damage_regions is not None:
+            mask_dir = args.output / "damage_masks"
+            mask_dir.mkdir()
 
-            report["regions"][name] = {
-                "file": filename,
-                "bounds": region.bounds,
-                "clipped": region.clipped
+            report["damage_regions"] = {
+                "method": "nominal_rounded_corner_v1",
+                "distance_units": "normalized_card_pixels",
+                "geometry_status": edge_quality["status"],
+                "radius": 25.0,
+                "edge_band": 12.0,
+                "reference_depth": 20.0,
+                "uncertainty": 4.0,
+                "regions": {},
             }
+
+            for name, region in damage_regions.items():
+                files = {}
+
+                for kind in ("roi", "card", "analysis", "reference", "boundary"):
+                    mask = getattr(region, f"{kind}_mask")
+
+                    path = mask_dir / f"{name}_{kind}.png"
+
+                    Image.fromarray(mask.astype(np.uint8) * 255).save(path)
+
+                    files[kind] = path.relative_to(args.output).as_posix()
+
+                report["damage_regions"]["regions"][name] = { "masks": files } 
 
         (args.output / "report.json").write_text(
             json.dumps(report, indent=2),
