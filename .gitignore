@@ -515,3 +515,14 @@ http-client.private.env.json
 
 # Kubernetes Plugin
 .idea/kubernetes/configs/kubeconfig_*
+
+# Raw and processed datasets
+/data/raw/
+/data/processed/
+/data/features/
+
+# Trained model artifacts
+/models/
+
+# Experiment outputs
+/runs/
