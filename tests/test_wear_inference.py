@@ -1,0 +1,149 @@
+import json
+
+import joblib
+import numpy as np
+import pytest
+import sklearn
+import torch
+from PIL import Image
+
+from card_grader import wear_inference
+from card_grader.cli import main
+from card_grader.features import FEATURE_DIM, MODEL_NAME, prepare_corner
+from card_grader.regions import CornerRegion
+from card_grader.wear_classifier import build_classifier
+
+
+@pytest.fixture
+def model_dir(tmp_path, monkeypatch):
+    class FakeEncoder:
+        mean = (0.485, 0.456, 0.406)
+        std = (0.229, 0.224, 0.225)
+
+        def __init__(self, *, device, color_mode):
+            self.device = torch.device("cpu")
+            self.color_mode = color_mode
+            self.calls = 0
+
+        def preprocess(self, image):
+            array = np.asarray(prepare_corner(image, color_mode=self.color_mode))
+            return torch.from_numpy(array.copy()).permute(2, 0, 1).float() / 255
+
+        def encode(self, batch):
+            self.calls += 1
+            assert batch.shape == (4, 3, 224, 224)
+            return batch.mean(dim=(1, 2, 3))[:, None].repeat(1, FEATURE_DIM)
+
+    monkeypatch.setattr(wear_inference, "CornerFeatureExtractor", FakeEncoder)
+    directory = tmp_path / "model"
+    directory.mkdir()
+    x = np.repeat(np.array([[0.1], [0.2], [0.8], [0.9]]), FEATURE_DIM, axis=1)
+    classifier = build_classifier(c=0.01).fit(x, ["clean", "clean", "worn", "worn"])
+    joblib.dump(classifier, directory / "classifier.joblib")
+    meta = {
+        "task": "binary_corner_wear_not_whitening",
+        "label_mode": "suggested",
+        "labels": ["clean", "worn"],
+        "versions": {"scikit-learn": sklearn.__version__},
+        "feature_metadata": {
+            "model": MODEL_NAME,
+            "feature_dim": FEATURE_DIM,
+            "preprocessing": {
+                "color_mode": "grayscale",
+                "image_size": 224,
+                "pad_value": 127,
+                "resize": "aspect_ratio_preserving_bicubic_pad",
+                "mean": list(FakeEncoder.mean),
+                "std": list(FakeEncoder.std),
+            },
+        },
+    }
+    (directory / "metrics.json").write_text(json.dumps(meta), encoding="utf-8")
+    return directory
+
+
+def sample_regions():
+    return {
+        name: CornerRegion(np.full((40, 40, 3), value, np.uint8), (0, 0, 40, 40), i == 2)
+        for i, (name, value) in enumerate(zip(wear_inference.CORNER_NAMES, (20, 230, 230, 20), strict=True))
+    }
+
+
+def test_predict_all_corners_and_reuse(model_dir):
+    predictor = wear_inference.CornerWearPredictor(model_dir, device="cpu")
+    regions = dict(reversed(list(sample_regions().items())))
+    report = predictor.predict(regions, geometry_status="needs_review")
+    assert predictor.encoder.calls == 1
+    assert report["color_mode"] == "grayscale"
+    assert report["threshold"] == 0.5
+    assert report["calibrated"] is False
+    assert report["provisional"] is True
+    assert [r["prediction"] for r in report["regions"].values()] == ["clean", "worn", "worn", "clean"]
+    assert all("outer_geometry_needs_review" in r["review_reasons"] for r in report["regions"].values())
+    assert "crop_clipped" in report["regions"]["bottom_right"]["review_reasons"]
+    assert "crop_clipped" not in report["regions"]["top_left"]["review_reasons"]
+    assert predictor.predict(regions, geometry_status="needs_review") == report
+    assert predictor.encoder.calls == 2
+
+
+@pytest.mark.parametrize("field,value", [("image_size", 256), ("color_mode", "invalid"), ("mean", [0, 0, 0])])
+def test_incompatible_preprocessing(model_dir, field, value):
+    path = model_dir / "metrics.json"
+    meta = json.loads(path.read_text())
+    meta["feature_metadata"]["preprocessing"][field] = value
+    path.write_text(json.dumps(meta))
+    with pytest.raises(ValueError):
+        wear_inference.CornerWearPredictor(model_dir)
+
+
+def test_version_mismatch(model_dir):
+    path = model_dir / "metrics.json"
+    meta = json.loads(path.read_text())
+    meta["versions"]["scikit-learn"] = "0.0"
+    path.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="version differs"):
+        wear_inference.CornerWearPredictor(model_dir)
+
+
+def test_threshold_and_invalid_probabilities(model_dir, monkeypatch):
+    predictor = wear_inference.CornerWearPredictor(model_dir)
+    monkeypatch.setattr(wear_inference, "worn_probability", lambda *_: [0.5, 0.51, 0.49, 1.0])
+    result = predictor.predict(sample_regions(), geometry_status="supported")
+    assert result["regions"]["top_left"]["prediction"] == "clean"
+    monkeypatch.setattr(wear_inference, "worn_probability", lambda *_: [0.5, 0.51, np.nan, 1.0])
+    with pytest.raises(RuntimeError, match="probabilities"):
+        predictor.predict(sample_regions(), geometry_status="supported")
+
+
+def make_image(tmp_path):
+    image = np.zeros((1000, 800, 3), dtype=np.uint8)
+    image[60:940, 80:710] = (40, 65, 110)
+    image[92:908, 112:678] = (170, 160, 140)
+    path = tmp_path / "card.png"
+    Image.fromarray(image).save(path)
+    return path
+
+
+@pytest.mark.parametrize("side", ["front", "back"])
+def test_cli_integration(model_dir, tmp_path, side):
+    image = make_image(tmp_path)
+    args = [str(image), "--side", side, "--corners", "80", "60", "709", "60", "709", "939", "80", "939", "--whitening"]
+    baseline = tmp_path / "baseline"
+    output = tmp_path / "with_ai"
+    assert main(args + ["--output", str(baseline)]) == 0
+    assert main(args + ["--output", str(output), "--wear-model", str(model_dir), "--wear-device", "cpu"]) == 0
+    original = json.loads((baseline / "report.json").read_text())
+    actual = json.loads((output / "report.json").read_text())
+    wear = actual.pop("corner_wear")
+    assert actual == original
+    assert set(wear["regions"]) == set(wear_inference.CORNER_NAMES)
+    assert wear["geometry_status"] == original["edge_quality"]["status"]
+    for name in wear["regions"]:
+        assert (baseline / f"{name}.png").read_bytes() == (output / f"{name}.png").read_bytes()
+
+
+def test_cli_missing_model(tmp_path):
+    image = make_image(tmp_path)
+    output = tmp_path / "result"
+    assert main([str(image), "--output", str(output), "--corners", "80", "60", "709", "60", "709", "939", "80", "939", "--wear-model", str(tmp_path / "missing")]) == 1
+    assert not output.exists()

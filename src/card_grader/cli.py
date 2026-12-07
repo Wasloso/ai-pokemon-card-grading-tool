@@ -33,6 +33,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-inner-guide", action="store_true", help="Disable inner-edge guided recovery")
     parser.add_argument("--damage-regions", action="store_true", help="Export nominal corner damage masks")
     parser.add_argument("--whitening", action="store_true", help="Analyze experimental whitening candidates on supported card borders")
+    parser.add_argument("--wear-model", type=Path, help="Trusted local classifier directory for experimental AI corner wear analysis")
+    parser.add_argument("--wear-device", choices=("auto", "cpu", "cuda", "mps"), default="auto", help="Device for AI corner wear inference")
+
     args = parser.parse_args(argv)
 
     try:
@@ -105,6 +108,31 @@ def main(argv: list[str] | None = None) -> int:
             args.side == "front"
             and centering["status"] != "unsupported_layout"
         )
+
+        corner_wear = None
+
+        if args.wear_model is not None:
+            try:
+                from card_grader.wear_inference import (
+                    CornerWearPredictor,
+                )
+
+                predictor = CornerWearPredictor(
+                    args.wear_model,
+                    device=args.wear_device,
+                )
+
+                corner_wear = predictor.predict(
+                    regions,
+                    geometry_status=edge_quality["status"],
+                )
+
+            except Exception as exc:
+                print(
+                    f"Corner wear analysis failed: {exc}",
+                    file=sys.stderr,
+                )
+                return 1
 
         args.output.mkdir(parents=True, exist_ok=False)
 
@@ -267,6 +295,9 @@ def main(argv: list[str] | None = None) -> int:
                 measured = sum(entry["status"] == "measured" for entry in whitening["regions"].values())
                 whitening["status"] = "measured" if measured == 4 else "partial" if measured else "unavailable"
             report["whitening"] = whitening
+
+        if corner_wear is not None:
+            report["corner_wear"] = corner_wear
 
         (args.output / "report.json").write_text(
             json.dumps(report, indent=2),
