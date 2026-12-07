@@ -64,8 +64,11 @@ def _mad(values: np.ndarray) -> float:
 
 
 def detect_corner_whitening(
-    region: DamageRegion, *, layout: str = "blue"
+    region: DamageRegion, *, layout: str = "blue", min_component_area: int | None = None
 ) -> WhiteningResult:
+    if min_component_area is not None and min_component_area < 1:
+        raise ValueError("Minimium component area must be positive")
+
     if layout not in WHITENING_PROFILES:
         raise ValueError(f"Unsupported whitening layout: {layout}")
     profile = WHITENING_PROFILES[layout]
@@ -129,7 +132,12 @@ def detect_corner_whitening(
     count, labels, stats, _ = cv2.connectedComponentsWithStats(
         raw.astype(np.uint8), connectivity=8
     )
-    min_area = max(2, math.ceil(0.001 * area))
+
+    min_area = (max(2, math.ceil(0.001 * area))
+        if min_component_area is None
+        else min_component_area
+    )
+    
     sizes = stats[1:, cv2.CC_STAT_AREA]
     keep = np.zeros(count, dtype=bool)
     keep[1:] = sizes >= min_area
