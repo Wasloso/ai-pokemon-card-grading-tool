@@ -115,5 +115,5 @@ def test_cli_includes_quality_report(tmp_path):
         (output / "report.json").read_text()
     )
 
-    assert report["geometry_status"] == "needs_review"
-    assert report["edge_quality"]["status"] == "supported"
+    assert report["geometry_status"] == "supported"
+    assert report["geometry_status"] == report["edge_quality"]["status"]

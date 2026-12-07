@@ -187,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
                     "geometry_source": geometry_source,
                     "detection_path": detection["path"],
                     "geometry_corrections": geometry_corrections,
-                    "geometry_status": "needs_review",
+                    "geometry_status": edge_quality["status"],
                     "edge_quality": edge_quality,
                     "card_side": args.side,
                     "layout_assessment": layout_assessment,
