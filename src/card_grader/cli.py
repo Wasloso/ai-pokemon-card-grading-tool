@@ -16,7 +16,7 @@ from card_grader.edge_quality import assess_edge_quality
 from card_grader.centering import draw_centering, measure_centering, measure_front_centering
 from card_grader.card_layout import classify_layout
 from card_grader.damage_regions import extract_damage_regions
-from card_grader.whitening import detect_corner_whitening, draw_whitening
+from card_grader.whitening import WHITENING_PROFILES, detect_corner_whitening, draw_whitening, is_near_grayscale
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Analyze card geometry")
@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--full-detection", action="store_true", help="Always run the full outline cadidate search")
     parser.add_argument("--no-inner-guide", action="store_true", help="Disable inner-edge guided recovery")
     parser.add_argument("--damage-regions", action="store_true", help="Export nominal corner damage masks")
-    parser.add_argument("--whitening", action="store_true", help="Analyze experimental whitening candidates on blue card backs")
+    parser.add_argument("--whitening", action="store_true", help="Analyze experimental whitening candidates on supported card borders")
     args = parser.parse_args(argv)
 
     try:
@@ -212,24 +212,40 @@ def main(argv: list[str] | None = None) -> int:
                 report["damage_regions"]["regions"][name] = { "masks": files } 
 
         if args.whitening:
+            layout = layout_assessment["candidate"]
+            profile = WHITENING_PROFILES.get(layout)
+
             whitening = {
-                "method": "blue_back_whitening_v1",
+                "method": (
+                    profile.method
+                    if profile
+                    else "corner_whitening_v1"
+                ),
                 "calibrated": False,
                 "status": "unsupported_layout",
-                "reason": "standard_blue_back_required",
+                "reason": "supported_border_required",
                 "geometry_status": edge_quality["status"],
                 "area_units": "native_crop_pixels",
                 "regions": {},
             }
-            if args.side == "back" and layout_assessment["candidate"] == "blue":
+
+            if layout == "silver" and is_near_grayscale(rectified):
+                whitening["status"] = "unavailable"
+                whitening["reason"] = "monochrome_card_image"
+            elif profile is not None:
                 assert damage_regions is not None
                 whitening["reason"] = None
+
                 output_dir = args.output / "whitening"
                 output_dir.mkdir()
+
                 for name, region in damage_regions.items():
-                    result = detect_corner_whitening(region)
+                    result = detect_corner_whitening(region, layout=layout)
+
                     entry = dict(result.metrics)
-                    reasons = []
+
+                    reasons = list(entry.get("review_reasons", []))
+
                     if edge_quality["status"] != "supported":
                         reasons.append("outer_geometry_needs_review")
                     if region.crop.clipped:
