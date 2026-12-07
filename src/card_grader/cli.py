@@ -16,6 +16,7 @@ from card_grader.edge_quality import assess_edge_quality
 from card_grader.centering import draw_centering, measure_centering, measure_front_centering
 from card_grader.card_layout import classify_layout
 from card_grader.damage_regions import extract_damage_regions
+from card_grader.whitening import detect_corner_whitening, draw_whitening
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Analyze card geometry")
@@ -31,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--full-detection", action="store_true", help="Always run the full outline cadidate search")
     parser.add_argument("--no-inner-guide", action="store_true", help="Disable inner-edge guided recovery")
     parser.add_argument("--damage-regions", action="store_true", help="Export nominal corner damage masks")
-    
+    parser.add_argument("--whitening", action="store_true", help="Analyze experimental whitening candidates on blue card backs")
     args = parser.parse_args(argv)
 
     try:
@@ -65,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
 
         damage_regions = None
 
-        if args.damage_regions:
+        if args.damage_regions or args.whitening:
             damage_regions = extract_damage_regions(image, matrix)
 
             regions = {
@@ -181,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
                         "clipped": region.clipped
                     }
 
-        if damage_regions is not None:
+        if args.damage_regions and damage_regions is not None:
             mask_dir = args.output / "damage_masks"
             mask_dir.mkdir()
 
@@ -209,6 +210,47 @@ def main(argv: list[str] | None = None) -> int:
                     files[kind] = path.relative_to(args.output).as_posix()
 
                 report["damage_regions"]["regions"][name] = { "masks": files } 
+
+        if args.whitening:
+            whitening = {
+                "method": "blue_back_whitening_v1",
+                "calibrated": False,
+                "status": "unsupported_layout",
+                "reason": "standard_blue_back_required",
+                "geometry_status": edge_quality["status"],
+                "area_units": "native_crop_pixels",
+                "regions": {},
+            }
+            if args.side == "back" and layout_assessment["candidate"] == "blue":
+                assert damage_regions is not None
+                whitening["reason"] = None
+                output_dir = args.output / "whitening"
+                output_dir.mkdir()
+                for name, region in damage_regions.items():
+                    result = detect_corner_whitening(region)
+                    entry = dict(result.metrics)
+                    reasons = []
+                    if edge_quality["status"] != "supported":
+                        reasons.append("outer_geometry_needs_review")
+                    if region.crop.clipped:
+                        reasons.append("crop_clipped")
+                    if entry.get("boundary_candidate_pixels", 0) > 0:
+                        reasons.append("candidates_near_nominal_boundary")
+                    if (entry.get("whitening_ratio") or 0) > 0.25:
+                        reasons.append("large_bright_region_possible_reflection")
+                    entry["review_reasons"] = reasons
+                    entry["provisional"] = bool(reasons)
+                    if entry["status"] == "measured":
+                        mask_path = output_dir / f"{name}_mask.png"
+                        preview_path = output_dir / f"{name}_preview.png"
+                        Image.fromarray(result.mask.astype(np.uint8) * 255).save(mask_path)
+                        Image.fromarray(draw_whitening(region.crop.image, result.mask)).save(preview_path)
+                        entry["mask"] = mask_path.relative_to(args.output).as_posix()
+                        entry["preview"] = preview_path.relative_to(args.output).as_posix()
+                    whitening["regions"][name] = entry
+                measured = sum(entry["status"] == "measured" for entry in whitening["regions"].values())
+                whitening["status"] = "measured" if measured == 4 else "partial" if measured else "unavailable"
+            report["whitening"] = whitening
 
         (args.output / "report.json").write_text(
             json.dumps(report, indent=2),
