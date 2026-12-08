@@ -3,15 +3,18 @@ import json
 import logging
 import os
 import shutil
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile, status
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, FiniteFloat
+
+if TYPE_CHECKING:
+    from card_grader.analysis import WearPredictor
 
 logger = logging.getLogger(__name__)
 
@@ -19,18 +22,51 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class WebSettings:
     analysis_root: Path = Path("runs/web")
+    wear_model: Path | None = None
+    wear_device: str = "auto"
+
+    def __post_init__(self) -> None:
+        if self.wear_device not in ("auto", "cpu", "cuda", "mps"):
+            raise ValueError("Invalid wear device")
 
     @classmethod
     def from_env(cls) -> "WebSettings":
         root = os.environ.get("CARD_GRADER_ANALYSIS_ROOT", "runs/web")
         if not root.strip():
             raise ValueError("CARD_GRADER_ANALYSIS_ROOT must not be empty")
-        return cls(analysis_root=Path(root).expanduser().resolve())
+        model = os.environ.get("CARD_GRADER_WEAR_MODEL")
+        if model is not None and not model.strip():
+            raise ValueError("CARD_GRADER_WEAR_MODEL must not be empty")
+        return cls(
+            analysis_root=Path(root).expanduser().resolve(),
+            wear_model=Path(model).expanduser().resolve() if model else None,
+            wear_device=os.environ.get("CARD_GRADER_WEAR_DEVICE", "auto"),
+        )
 
 
 class HealthResponse(BaseModel):
     status: str
     service: str
+
+
+class CapabilitiesResponse(BaseModel):
+    corner_wear: bool
+
+
+def _load_wear_predictor(settings: WebSettings) -> "WearPredictor":
+    from card_grader.wear_inference import CornerWearPredictor
+
+    if settings.wear_model is None:
+        raise ValueError("Wear model is not configured")
+    return CornerWearPredictor(settings.wear_model, device=settings.wear_device)
+
+
+def _wear_options(enabled: bool, predictor: "WearPredictor | None") -> dict[str, Any]:
+    if not enabled:
+        return {}
+    if predictor is None:
+        raise HTTPException(status_code=503, detail="Corner wear model is unavailable")
+    return {"predictor": predictor}
 
 
 class AnalysisResponse(BaseModel):
@@ -61,12 +97,15 @@ def _create_analysis(
     whitening: bool,
     edge_whitening: bool,
     rotate_180: bool,
+    corner_wear: bool = False,
+    predictor: "WearPredictor | None" = None,
 ) -> AnalysisResponse:
     """Validate the upload, run the shared pipeline and retain successful results."""
     # Lazy imports: health checks do not need the image analysis stack
     from card_grader.analysis import analyze_card
     from card_grader.images import MAX_BYTES, decode_image
 
+    wear_options = _wear_options(corner_wear, predictor)
     data = image.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(status_code=413, detail="Image exceeds size limit")
@@ -99,6 +138,7 @@ def _create_analysis(
                 whitening_enabled=whitening,
                 edge_whitening=edge_whitening,
                 rotate_180=rotate_180,
+                **wear_options,
             )
         except ValueError as exc:
             logger.info("Card analysis rejected (%s): %s", analysis_id, exc)
@@ -117,6 +157,8 @@ def _create_analysis(
                 "rotate_180": rotate_180,
             },
         }
+        if corner_wear:
+            session["options"]["corner_wear"] = True
         (directory / "session.json").write_text(
             json.dumps(session, indent=2), encoding="utf-8"
         )
@@ -275,6 +317,8 @@ def _correct_analysis(
     settings: WebSettings,
     analysis_id: str,
     correction: GeometryCorrection | CenteringCorrection,
+    *,
+    predictor: "WearPredictor | None" = None,
 ) -> AnalysisResponse:
     directory, session, results, report = _load_snapshot(settings, analysis_id)
     revision = None
@@ -294,6 +338,11 @@ def _correct_analysis(
             ):
                 raise HTTPException(status_code=500, detail="Stored analysis is invalid")
 
+            wear_enabled = options.get("corner_wear", False)
+            if type(wear_enabled) is not bool:
+                raise HTTPException(status_code=500, detail="Stored analysis is invalid")
+            wear_options = _wear_options(wear_enabled, predictor)
+
             revision = _new_revision(directory)
             updated = analyze_card(
                 source,
@@ -303,6 +352,7 @@ def _correct_analysis(
                 geometry_report=report,
                 whitening_enabled=options["whitening"],
                 edge_whitening=options["edge_whitening"],
+                **wear_options,
             )
         else:
             from PIL import Image
@@ -363,17 +413,41 @@ def _reset_analysis(settings: WebSettings, analysis_id: str) -> AnalysisResponse
     return response
 
 
+def _delete_analysis(settings: WebSettings, analysis_id: str) -> None:
+    directory, _, _, _ = _load_snapshot(settings, analysis_id)
+    try:
+        shutil.rmtree(directory)
+    except OSError as exc:
+        logger.exception("Card deletion failed (%s)", analysis_id)
+        raise HTTPException(status_code=500, detail="Card deletion failed") from exc
+
+
 def create_app(settings: WebSettings | None = None) -> FastAPI:
     if settings is None:
         settings = WebSettings.from_env()
 
-    app = FastAPI(title="Pokemon Card Grading API")
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if settings.wear_model is not None:
+            app.state.wear_predictor = _load_wear_predictor(settings)
+        try:
+            yield
+        finally:
+            app.state.wear_predictor = None
+
+    app = FastAPI(title="Pokemon Card Grading API", lifespan=lifespan)
     app.state.settings = settings
+    app.state.wear_predictor = None
+    # Serialize analysis, correction and deletion in this local single-worker API.
     correction_lock = Lock()
 
     @app.get("/api/health", response_model=HealthResponse, tags=["system"])
     def health() -> HealthResponse:
         return HealthResponse(status="ok", service="card-grader")
+
+    @app.get("/api/capabilities", response_model=CapabilitiesResponse, tags=["system"])
+    def capabilities() -> CapabilitiesResponse:
+        return CapabilitiesResponse(corner_wear=app.state.wear_predictor is not None)
 
     @app.post(
         "/api/analyses",
@@ -387,15 +461,19 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         whitening: Annotated[bool, Form()] = True,
         edge_whitening: Annotated[bool, Form()] = True,
         rotate_180: Annotated[bool, Form()] = False,
+        corner_wear: Annotated[bool, Form()] = False,
     ) -> AnalysisResponse:
-        return _create_analysis(
-            settings,
-            image,
-            side=side,
-            whitening=whitening,
-            edge_whitening=edge_whitening,
-            rotate_180=rotate_180,
-        )
+        with correction_lock:
+            return _create_analysis(
+                settings,
+                image,
+                side=side,
+                whitening=whitening,
+                edge_whitening=edge_whitening,
+                rotate_180=rotate_180,
+                corner_wear=corner_wear,
+                predictor=app.state.wear_predictor,
+            )
 
     @app.get(
         "/api/analyses/{analysis_id}",
@@ -403,23 +481,27 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         tags=["analyses"],
     )
     def get_analysis(analysis_id: str, response: Response) -> AnalysisResponse:
-        _, report = _load_analysis(settings, analysis_id)
+        with correction_lock:
+            _, report = _load_analysis(settings, analysis_id)
         response.headers["Cache-Control"] = "no-store"
         return AnalysisResponse(analysis_id=analysis_id, report=report)
 
     @app.get(
         "/api/analyses/{analysis_id}/artifacts/{artifact_path:path}",
-        response_class=FileResponse,
+        response_class=Response,
         responses={200: {"content": {"image/png": {}}}},
         tags=["analyses"],
     )
-    def get_artifact(analysis_id: str, artifact_path: str) -> FileResponse:
+    def get_artifact(analysis_id: str, artifact_path: str) -> Response:
         if artifact_path not in _ARTIFACT_PATHS:
             raise _not_found()
-        results, _ = _load_analysis(settings, analysis_id)
-        path = _stored_file(results / artifact_path)
-        return FileResponse(
-            path,
+        with correction_lock:
+            results, _ = _load_analysis(settings, analysis_id)
+            path = _stored_file(results / artifact_path)
+            # Read before releasing the lock so deletion cannot invalidate the response.
+            content = path.read_bytes()
+        return Response(
+            content,
             media_type="image/png",
             headers={
                 "Cache-Control": "no-store",
@@ -434,7 +516,9 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     )
     def correct_geometry(analysis_id: str, correction: GeometryCorrection, response: Response) -> AnalysisResponse:
         with correction_lock:
-            result = _correct_analysis(settings, analysis_id, correction)
+            result = _correct_analysis(
+                settings, analysis_id, correction, predictor=app.state.wear_predictor
+            )
         response.headers["Cache-Control"] = "no-store"
         return result
 
@@ -459,6 +543,17 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             result = _reset_analysis(settings, analysis_id)
         response.headers["Cache-Control"] = "no-store"
         return result
+
+    @app.delete(
+        "/api/analyses/{analysis_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        response_class=Response,
+        tags=["analyses"],
+    )
+    def delete_analysis(analysis_id: str) -> Response:
+        with correction_lock:
+            _delete_analysis(settings, analysis_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     return app
 
