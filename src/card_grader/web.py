@@ -5,12 +5,13 @@ import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile, status
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, FiniteFloat
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,22 @@ class HealthResponse(BaseModel):
 class AnalysisResponse(BaseModel):
     analysis_id: str
     report: dict[str, Any]
+
+
+class GeometryCorrection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    preview_corners: tuple[
+        tuple[FiniteFloat, FiniteFloat],
+        tuple[FiniteFloat, FiniteFloat],
+        tuple[FiniteFloat, FiniteFloat],
+        tuple[FiniteFloat, FiniteFloat],
+    ]
+
+
+class CenteringCorrection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    preview_lines: tuple[FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat]
+
 
 def _create_analysis(
     settings: WebSettings,
@@ -171,7 +188,7 @@ def _read_stored_json(path: Path) -> dict[str, Any]:
         logger.exception("Could not read stored analysis metadata")
         raise HTTPException(status_code=500, detail="Stored analysis is invalid") from exc
 
-def _load_analysis(settings: WebSettings, analysis_id: str) -> tuple[Path, dict[str, Any]]:
+def _load_snapshot(settings: WebSettings, analysis_id: str):
     try:
         if str(UUID(analysis_id)) != analysis_id:
             raise _not_found()
@@ -183,8 +200,168 @@ def _load_analysis(settings: WebSettings, analysis_id: str) -> tuple[Path, dict[
     if session.get("analysis_id") != analysis_id:
         logger.error("Stored analysis identifier mismatch (%s)", analysis_id)
         raise HTTPException(status_code=500, detail="Stored analysis is invalid")
+
+    revision = session.get("active_revision")
+    results = directory / "results"
+    if revision is not None:
+        try:
+            if not isinstance(revision, str) or str(UUID(revision)) != revision:
+                raise ValueError("Invalid revision")
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail="Stored analysis is invalid") from exc
+        results = directory / "revisions" / revision / "results"
+
+    report = _read_stored_json(results / "report.json")
+    return directory, session, results, report
+
+
+def _load_analysis(settings: WebSettings, analysis_id: str) -> tuple[Path, dict[str, Any]]:
+    _, _, results, report = _load_snapshot(settings, analysis_id)
+    return results, report
+
+
+def _verified_source(directory: Path, session: dict[str, Any]) -> Path:
+    from card_grader.images import MAX_BYTES
+
+    name = session.get("source_file")
+    if name not in ("source.jpg", "source.png"):
+        raise HTTPException(status_code=500, detail="Stored analysis is invalid")
+    source = _stored_file(directory / name)
+    with source.open("rb") as file:
+        data = file.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES or hashlib.sha256(data).hexdigest() != session.get("source_sha256"):
+        raise HTTPException(status_code=409, detail="Source image has changed")
+    return source
+
+
+def _activate_revision(directory: Path, session: dict[str, Any], revision: str | None) -> None:
+    updated = dict(session)
+    if revision is None:
+        updated.pop("active_revision", None)
+    else:
+        updated["active_revision"] = revision
+
+    # Publish a completed revision by replacing one metadata file atomically.
+    temporary = directory / f".session-{uuid4()}.tmp"
+    try:
+        with temporary.open("x", encoding="utf-8") as file:
+            json.dump(updated, file, indent=2)
+        os.replace(temporary, directory / "session.json")
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _new_revision(directory: Path) -> Path:
+    parent = directory / "revisions"
+    parent.mkdir(exist_ok=True)
+    if parent.resolve(strict=True) != parent or not parent.is_dir():
+        raise _not_found()
+    revision = parent / str(uuid4())
+    revision.mkdir(exist_ok=False)
+    return revision
+
+
+def _copy_artifacts(source: Path, output: Path) -> None:
+    output.mkdir()
+    for name in sorted(_ARTIFACT_PATHS - {"centering.png", "centering_preview.png"}):
+        path = source / name
+        if path.exists() or path.is_symlink():
+            target = output / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(_stored_file(path), target)
+
+
+def _correct_analysis(
+    settings: WebSettings,
+    analysis_id: str,
+    correction: GeometryCorrection | CenteringCorrection,
+) -> AnalysisResponse:
+    directory, session, results, report = _load_snapshot(settings, analysis_id)
+    revision = None
+    completed = False
+    try:
+        if isinstance(correction, GeometryCorrection):
+            from card_grader.analysis import analyze_card
+
+            source = _verified_source(directory, session)
+            options = session.get("options")
+            if (
+                not isinstance(options, dict)
+                or options.get("side") not in ("front", "back")
+                or options["side"] != report.get("card_side")
+                or any(type(options.get(key)) is not bool for key in ("whitening", "edge_whitening", "rotate_180"))
+                or options["rotate_180"] != report.get("rotation_180")
+            ):
+                raise HTTPException(status_code=500, detail="Stored analysis is invalid")
+
+            revision = _new_revision(directory)
+            updated = analyze_card(
+                source,
+                revision / "results",
+                side=options["side"],
+                preview_corners=correction.preview_corners,
+                geometry_report=report,
+                whitening_enabled=options["whitening"],
+                edge_whitening=options["edge_whitening"],
+            )
+        else:
+            from PIL import Image
+
+            from card_grader.centering import draw_centering
+            from card_grader.images import load_image
+            from card_grader.manual_centering import centering_from_preview
+            from card_grader.manual_geometry import CARD_HEIGHT, CARD_WIDTH
+
+            centering = centering_from_preview(correction.preview_lines, report)
+            padding = report["preview_padding"]
+            rectified = load_image(_stored_file(results / "rectified.png"))
+            preview = load_image(_stored_file(results / "rectified_preview.png"))
+            if rectified.shape != (CARD_HEIGHT, CARD_WIDTH, 3):
+                raise HTTPException(status_code=500, detail="Stored analysis is invalid")
+            if preview.shape != (CARD_HEIGHT + 2 * padding, CARD_WIDTH + 2 * padding, 3):
+                raise HTTPException(status_code=500, detail="Stored analysis is invalid")
+
+            revision = _new_revision(directory)
+            output = revision / "results"
+            _copy_artifacts(results, output)
+            Image.fromarray(draw_centering(rectified, centering)).save(output / "centering.png")
+            Image.fromarray(draw_centering(preview, centering, padding=padding)).save(
+                output / "centering_preview.png"
+            )
+            updated = dict(report, centering=centering)
+            (output / "report.json").write_text(json.dumps(updated, indent=2), encoding="utf-8")
+
+        response = AnalysisResponse(analysis_id=analysis_id, report=updated)
+        _activate_revision(directory, session, revision.name)
+        completed = True
+        return response
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        logger.info("Card correction rejected (%s): %s", analysis_id, exc)
+        raise HTTPException(status_code=422, detail="Invalid card correction") from exc
+    except Exception as exc:
+        logger.exception("Card correction failed (%s)", analysis_id)
+        raise HTTPException(status_code=500, detail="Card correction failed") from exc
+    finally:
+        if revision is not None and not completed:
+            try:
+                shutil.rmtree(revision)
+            except OSError:
+                logger.exception("Could not clean failed correction (%s)", analysis_id)
+
+
+def _reset_analysis(settings: WebSettings, analysis_id: str) -> AnalysisResponse:
+    directory, session, _, _ = _load_snapshot(settings, analysis_id)
     report = _read_stored_json(directory / "results" / "report.json")
-    return directory, report
+    response = AnalysisResponse(analysis_id=analysis_id, report=report)
+    try:
+        _activate_revision(directory, session, None)
+    except OSError as exc:
+        logger.exception("Card reset failed (%s)", analysis_id)
+        raise HTTPException(status_code=500, detail="Card reset failed") from exc
+    return response
+
 
 def create_app(settings: WebSettings | None = None) -> FastAPI:
     if settings is None:
@@ -192,6 +369,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
 
     app = FastAPI(title="Pokemon Card Grading API")
     app.state.settings = settings
+    correction_lock = Lock()
 
     @app.get("/api/health", response_model=HealthResponse, tags=["system"])
     def health() -> HealthResponse:
@@ -238,8 +416,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     def get_artifact(analysis_id: str, artifact_path: str) -> FileResponse:
         if artifact_path not in _ARTIFACT_PATHS:
             raise _not_found()
-        directory, _ = _load_analysis(settings, analysis_id)
-        path = _stored_file(directory / "results" / artifact_path)
+        results, _ = _load_analysis(settings, analysis_id)
+        path = _stored_file(results / artifact_path)
         return FileResponse(
             path,
             media_type="image/png",
@@ -248,6 +426,39 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                 "X-Content-Type-Options": "nosniff",
             },
         )
+
+    @app.patch(
+        "/api/analyses/{analysis_id}/geometry",
+        response_model=AnalysisResponse,
+        tags=["analyses"],
+    )
+    def correct_geometry(analysis_id: str, correction: GeometryCorrection, response: Response) -> AnalysisResponse:
+        with correction_lock:
+            result = _correct_analysis(settings, analysis_id, correction)
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @app.patch(
+        "/api/analyses/{analysis_id}/centering",
+        response_model=AnalysisResponse,
+        tags=["analyses"],
+    )
+    def correct_centering(analysis_id: str, correction: CenteringCorrection, response: Response) -> AnalysisResponse:
+        with correction_lock:
+            result = _correct_analysis(settings, analysis_id, correction)
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @app.post(
+        "/api/analyses/{analysis_id}/reset",
+        response_model=AnalysisResponse,
+        tags=["analyses"],
+    )
+    def reset_analysis(analysis_id: str, response: Response) -> AnalysisResponse:
+        with correction_lock:
+            result = _reset_analysis(settings, analysis_id)
+        response.headers["Cache-Control"] = "no-store"
+        return result
 
     return app
 
