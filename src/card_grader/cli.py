@@ -19,6 +19,7 @@ from card_grader.damage_regions import extract_damage_regions
 from card_grader.edge_regions import extract_edge_regions
 from card_grader.edge_whitening import detect_edge_whitening
 from card_grader.whitening import WHITENING_PROFILES, detect_corner_whitening, draw_whitening, is_near_grayscale
+from card_grader.manual_geometry import corners_from_preview
 
 
 def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_status, output):
@@ -117,10 +118,11 @@ def main(argv: list[str] | None = None) -> int:
     
     parser.add_argument("image", type=Path)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument(
-        "--corners", type=float, nargs=8,
-        metavar="N", help="Manual TL TR BR BL coordinates x y x y x y x y"
-    )
+
+    corner_args = parser.add_mutually_exclusive_group()
+    corner_args.add_argument("--corners", type=float, nargs=8, metavar="N", help="Manual TL TR BR BL coordinates x y x y x y x y")
+    corner_args.add_argument("--preview-corners", type=float, nargs=8, metavar="N", help="Manual TL TR BR BL coordinates on the padded rectified preview")
+    parser.add_argument("--geometry-report", type=Path, help="Existing report for the same source image (with --preview-corners)")
     parser.add_argument("--rotate-180", action="store_true", help="Reverse card orientation")
     parser.add_argument("--side", choices=("front", "back"), default=None)
     parser.add_argument("--full-detection", action="store_true", help="Always run the full outline cadidate search")
@@ -133,11 +135,39 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
+    if (args.preview_corners is None) != (args.geometry_report is None):
+        parser.error("--preview-corners and --geometry-report must be used together")
+
+    if args.preview_corners is not None and args.rotate_180:
+        parser.error("Preview coordinates already include the report orientation")
+
     try:
         image = load_image(args.image)
         detection = {"path": ("manual" if args.corners is not None else "unknown")}
 
-        if args.corners is None:
+        rotation_180 = args.rotate_180
+        
+        if args.preview_corners is not None:
+            previous = json.loads(args.geometry_report.read_text(encoding="utf-8"))
+            corners = corners_from_preview(np.asarray(args.preview_corners).reshape(4, 2), previous, image.shape)
+            previous_side = previous.get("card_side")
+            
+            if previous_side not in (None, "front", "back"):
+                raise ValueError("Invalid card side in geometry report")
+            
+            if args.side is None:
+                args.side = previous_side
+            elif previous_side is not None and args.side != previous_side:
+                raise ValueError("Card side differs from geometry report")
+            
+            rotation_180 = previous.get("rotation_180", False)
+            
+            if not isinstance(rotation_180, bool):
+                raise ValueError("Invalid report rotation")
+            
+            geometry_source = "manual"
+            detection["path"] = "manual_preview"
+        elif args.corners is None:
             corners = detect_card_corners(image, back=args.side == "back", adaptive=not args.full_detection, diagnostics=detection)
             geometry_source = "automatic"
         else:
@@ -287,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
                     "card_side": args.side,
                     "layout_assessment": layout_assessment,
                     "centering": centering,
-                    "rotation_180": args.rotate_180,
+                    "rotation_180": rotation_180,
                     "preview_padding": padding,
                     "corners": corners.tolist(),
                     "homography": matrix.tolist(),
