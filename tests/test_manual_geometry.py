@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from card_grader import cli
+from card_grader import cli, analysis
 from card_grader.geometry import rectify_card
 from card_grader.manual_geometry import corners_from_preview
 
@@ -105,9 +105,9 @@ def test_cli_preview_correction_matches_source(tmp_path, monkeypatch):
     def no_detection(*args, **kwargs):
         pytest.fail("Manual correction must not run automatic detection or recovery")
 
-    monkeypatch.setattr(cli, "detect_card_corners", no_detection)
-    monkeypatch.setattr(cli, "recover_back_outline", no_detection)
-    monkeypatch.setattr(cli, "recover_front_outline", no_detection)
+    monkeypatch.setattr(analysis, "detect_card_corners", no_detection)
+    monkeypatch.setattr(analysis, "recover_back_outline", no_detection)
+    monkeypatch.setattr(analysis, "recover_front_outline", no_detection)
     edited = PREVIEW.copy()
     edited[[0, 3], 0] += 6
     expected = SOURCE.copy()

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from card_grader import cli, inner_guidance
+from card_grader import analysis, cli, inner_guidance
 from card_grader.centering import measure_centering
 from card_grader.edge_quality import assess_edge_quality
 from card_grader.geometry import rectify_card
@@ -110,9 +110,9 @@ def test_missing_inner_edge_falls_back_to_old_recovery():
 def test_cli_records_guidance_and_respects_manual_corners(tmp_path, monkeypatch):
     image, expected = sample_photo()
     coarse = expected.copy()
-    coarse[0, 1] += 7
+    coarse[0, 1] += 7   
     coarse[1, 1] -= 2
-    monkeypatch.setattr(cli, "detect_card_corners", lambda *a, **k: coarse.copy())
+    monkeypatch.setattr(analysis, "detect_card_corners", lambda *a, **k: coarse.copy())
     source = tmp_path / "card.png"
     Image.fromarray(image).save(source)
     for name, options, method in (

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from card_grader import cli
+from card_grader import cli, analysis
 from card_grader.centering import measure_front_centering
 from card_grader.edge_quality import assess_edge_quality
 from card_grader.front_guidance import recover_front_outline
@@ -68,7 +68,7 @@ def test_missing_physical_edge_is_not_invented():
 def test_cli_recovery_switch(tmp_path, monkeypatch, manual, disabled):
     image, corners = sample_card()
     initial = tilted(corners, 3)
-    monkeypatch.setattr(cli, 'detect_card_corners', lambda *args, **kwargs: initial)
+    monkeypatch.setattr(analysis, "detect_card_corners", lambda *args, **kwargs: initial)
     source = tmp_path / 'card.png'
     Image.fromarray(image).save(source)
     output = tmp_path / 'output'
