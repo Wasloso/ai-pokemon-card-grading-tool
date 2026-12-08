@@ -6,9 +6,10 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -118,7 +119,73 @@ def _create_analysis(
                 logger.exception("Could not clean failed analysis (%s)", analysis_id)
 
 
-# Construct an independent application without loading analysis models
+_CORNERS = ("top_left", "top_right", "bottom_right", "bottom_left")
+_EDGES = ("top", "right", "bottom", "left")
+_ARTIFACT_PATHS = frozenset(
+    {
+        "outline.png",
+        "rectified.png",
+        "rectified_preview.png",
+        "centering.png",
+        "centering_preview.png",
+    }
+    | {f"{name}.png" for name in _CORNERS}
+    | {
+        f"whitening/{name}_{kind}.png"
+        for name in _CORNERS
+        for kind in ("mask", "preview")
+    }
+    | {
+        f"edge_whitening/{name}{suffix}.png"
+        for name in _EDGES
+        for suffix in ("", "_mask", "_preview")
+    }
+    | {
+        f"damage_masks/{name}_{kind}.png"
+        for name in _CORNERS
+        for kind in ("roi", "card", "analysis", "reference", "boundary")
+    }
+)
+
+
+def _not_found() -> HTTPException:
+    return HTTPException(status_code=404, detail="Analysis or artifact not found")
+
+def _stored_file(path: Path) -> Path:
+    try:
+        resolved = path.resolve(strict=True)
+        if resolved != path or not resolved.is_file():
+            raise _not_found()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise _not_found() from exc
+    return resolved
+
+def _read_stored_json(path: Path) -> dict[str, Any]:
+    path = _stored_file(path)
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError("Expected a JSON object")
+        return value
+    except (OSError, ValueError) as exc:
+        logger.exception("Could not read stored analysis metadata")
+        raise HTTPException(status_code=500, detail="Stored analysis is invalid") from exc
+
+def _load_analysis(settings: WebSettings, analysis_id: str) -> tuple[Path, dict[str, Any]]:
+    try:
+        if str(UUID(analysis_id)) != analysis_id:
+            raise _not_found()
+    except ValueError as exc:
+        raise _not_found() from exc
+
+    directory = settings.analysis_root.resolve() / analysis_id
+    session = _read_stored_json(directory / "session.json")
+    if session.get("analysis_id") != analysis_id:
+        logger.error("Stored analysis identifier mismatch (%s)", analysis_id)
+        raise HTTPException(status_code=500, detail="Stored analysis is invalid")
+    report = _read_stored_json(directory / "results" / "report.json")
+    return directory, report
+
 def create_app(settings: WebSettings | None = None) -> FastAPI:
     if settings is None:
         settings = WebSettings.from_env()
@@ -150,6 +217,36 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             whitening=whitening,
             edge_whitening=edge_whitening,
             rotate_180=rotate_180,
+        )
+
+    @app.get(
+        "/api/analyses/{analysis_id}",
+        response_model=AnalysisResponse,
+        tags=["analyses"],
+    )
+    def get_analysis(analysis_id: str, response: Response) -> AnalysisResponse:
+        _, report = _load_analysis(settings, analysis_id)
+        response.headers["Cache-Control"] = "no-store"
+        return AnalysisResponse(analysis_id=analysis_id, report=report)
+
+    @app.get(
+        "/api/analyses/{analysis_id}/artifacts/{artifact_path:path}",
+        response_class=FileResponse,
+        responses={200: {"content": {"image/png": {}}}},
+        tags=["analyses"],
+    )
+    def get_artifact(analysis_id: str, artifact_path: str) -> FileResponse:
+        if artifact_path not in _ARTIFACT_PATHS:
+            raise _not_found()
+        directory, _ = _load_analysis(settings, analysis_id)
+        path = _stored_file(directory / "results" / artifact_path)
+        return FileResponse(
+            path,
+            media_type="image/png",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     return app
