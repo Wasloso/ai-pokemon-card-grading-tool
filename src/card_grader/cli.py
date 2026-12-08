@@ -16,7 +16,101 @@ from card_grader.edge_quality import assess_edge_quality
 from card_grader.centering import draw_centering, measure_centering, measure_front_centering
 from card_grader.card_layout import classify_layout
 from card_grader.damage_regions import extract_damage_regions
+from card_grader.edge_regions import extract_edge_regions
+from card_grader.edge_whitening import detect_edge_whitening
 from card_grader.whitening import WHITENING_PROFILES, detect_corner_whitening, draw_whitening, is_near_grayscale
+
+
+def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_status, output):
+    report = {
+        "method": "local_edge_whitening_v1",
+        "reference_layout": layout,
+        "calibrated": False,
+        "provisional": True,
+        "status": "unsupported_layout",
+        "reason": "supported_border_required",
+        "geometry_status": geometry_status,
+        "area_units": "native_crop_pixels",
+        "distance_units": "normalized_card_pixels",
+        "segment_length": 80.0,
+        "regions": {},
+    }
+
+    if (side, layout) not in {
+        ("back", "blue"),
+        ("front", "yellow"),
+        ("front", "silver"),
+    }:
+        return report
+
+    if layout == "silver" and is_near_grayscale(rectified):
+        report.update(status="unavailable", reason="monochrome_card_image")
+        return report
+
+    regions = extract_edge_regions(image, matrix)
+
+    directory = output / "edge_whitening"
+    directory.mkdir()
+
+    for name, region in regions.items():
+        result = detect_edge_whitening(region, matrix, name, layout=layout,
+            geometry_status=geometry_status, segment_length=report["segment_length"],
+        )
+
+        entry = dict(result.metrics)
+
+        crop_path = directory / f"{name}.png"
+
+        Image.fromarray(region.crop.image).save(crop_path)
+
+        entry.update(
+            file=crop_path.relative_to(output).as_posix(),
+            bounds=region.crop.bounds,
+            clipped=region.crop.clipped,
+        )
+
+        if entry["status"] != "unavailable":
+            mask_path = directory / f"{name}_mask.png"
+            preview_path = directory / f"{name}_preview.png"
+
+            Image.fromarray(result.mask.astype(np.uint8) * 255).save(mask_path)
+            Image.fromarray(draw_whitening(region.crop.image, result.mask)).save(preview_path)
+
+            entry["mask"] = mask_path.relative_to(output).as_posix()
+            entry["preview"] = preview_path.relative_to(output).as_posix()
+
+        report["regions"][name] = entry
+
+    entries = report["regions"].values()
+
+    area = sum(entry["analysis_pixels"] for entry in entries)
+
+    evaluated = sum(entry["evaluated_pixels"] for entry in entries)
+
+    candidates = sum(entry["candidate_pixels"] or 0 for entry in entries)
+
+    status = (
+        "unavailable"
+        if not evaluated
+        else "measured"
+        if evaluated == area
+        and all(e["status"] == "measured" for e in entries)
+        else "partial"
+    )
+
+    report.update(
+        status=status,
+        reason=("no_evaluable_segments" if status == "unavailable" else None),
+        analysis_pixels=area,
+        evaluated_pixels=evaluated,
+        coverage=evaluated / area if area else 0.0,
+        candidate_pixels=candidates if evaluated else None,
+        whitening_ratio=(candidates / evaluated if evaluated else None),
+        segment_count=sum(e["segment_count"] for e in entries),
+        measured_segments=sum(e["measured_segments"] for e in entries)
+    )
+
+    return report
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Analyze card geometry")
@@ -35,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--whitening", action="store_true", help="Analyze experimental whitening candidates on supported card borders")
     parser.add_argument("--wear-model", type=Path, help="Trusted local classifier directory for experimental AI corner wear analysis")
     parser.add_argument("--wear-device", choices=("auto", "cpu", "cuda", "mps"), default="auto", help="Device for AI corner wear inference")
+    parser.add_argument("--edge-whitening", action="store_true", help="Analyze experimental whitening candidates on straight card edges")
 
     args = parser.parse_args(argv)
 
@@ -295,6 +390,17 @@ def main(argv: list[str] | None = None) -> int:
                 measured = sum(entry["status"] == "measured" for entry in whitening["regions"].values())
                 whitening["status"] = "measured" if measured == 4 else "partial" if measured else "unavailable"
             report["whitening"] = whitening
+
+        if args.edge_whitening:
+            report["edge_whitening"] = _edge_whitening_report(
+                image,
+                rectified,
+                matrix,
+                layout_assessment["candidate"],
+                args.side,
+                edge_quality["status"],
+                args.output,
+            )
 
         if corner_wear is not None:
             report["corner_wear"] = corner_wear
