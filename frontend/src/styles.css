@@ -102,7 +102,9 @@ button:focus-visible { outline: 2px solid #8eb3f4; outline-offset: 3px; }
   pointer-events: none;
 }
 .outer-guide-shadow, .inner-guide-shadow { stroke: #161616; stroke-width: 3.5; fill: none; }
-.outer-guide, .inner-guide { stroke-width: 1.8; }
+.outer-guide { stroke-width: 1; }
+.outer-guide-shadow { stroke-width: 2; }
+.inner-guide { stroke-width: 1.8; }
 .outer-handle, .inner-handle { fill-opacity: .65; }
 .outer-handle:hover, .inner-handle:hover { fill-opacity: 1; }
 .line-hit { stroke-width: 12; vector-effect: non-scaling-stroke; }
@@ -120,3 +122,12 @@ button:focus-visible { outline: 2px solid #8eb3f4; outline-offset: 3px; }
   .results-grid { grid-template-columns: minmax(0, 1fr); gap: 20px; }
   .editor-stage { max-width: 640px; }
 }
+
+/* Centering-only grading estimates */
+.grade-list { display: grid; gap: 8px; margin: 12px 0; }
+.grade-row { display: grid; grid-template-columns: 58px minmax(0, 1fr); align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #303d4f; border-radius: 8px; background: #131d2b; }
+.grade-company { font-weight: 700; color: #aebacc; }
+.grade-result { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+.grade-result strong { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.grade-result small { color: #aebacc; font-size: .78rem; }
+.grade-standard-info summary { color: #aebacc; font-size: .85rem; cursor: pointer; }

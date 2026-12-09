@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { artifactUrl, correctGeometry, correctCentering, resetAnalysis, type AnalysisResponse, type ConditionReport } from './api'
 import BorderEditor from './BorderEditor'
+import GradeEstimates from './GradeEstimates'
 import { centeringRatios, initialCorners, initialLines, reprojectLines, sameCorners, sameLines, type Corners, type Lines } from './borderMath'
 
 const CORNERS = ['top_left', 'top_right', 'bottom_left', 'bottom_right']
@@ -92,6 +93,9 @@ export default function AnalysisResults({ result, ready, onResult, onBusyChange 
   const projected = reprojectLines(corners, lines, p)
   const draft = dirty && projected && (!starting.estimated || innerChanged) ? centeringRatios(projected, p) : null
 
+  const horizontal = dirty ? draft?.horizontal ?? null : report.centering.horizontal
+  const vertical = dirty ? draft?.vertical ?? null : report.centering.vertical
+
   function accept(updated: AnalysisResponse, pendingLines?: Lines) {
     onResult(updated)
     setCorners(initialCorners(updated.report.preview_padding ?? 24))
@@ -170,11 +174,13 @@ export default function AnalysisResults({ result, ready, onResult, onBusyChange 
           <section className="result-section">
             <h3>Centering</h3>
             <p className="footnote">{dirty ? 'Live preview · Unsaved' : <><Status value={report.centering.status} />{report.centering.provisional && ' · Requires review'}</>}</p>
-            <Ratio title="Horizontal" labels={['Left', 'Right']} values={dirty ? draft?.horizontal ?? null : report.centering.horizontal} />
-            <Ratio title="Vertical" labels={['Top', 'Bottom']} values={dirty ? draft?.vertical ?? null : report.centering.vertical} />
+            <Ratio title="Horizontal" labels={['Left', 'Right']} values={horizontal} />
+            <Ratio title="Vertical" labels={['Top', 'Bottom']} values={vertical} />
             {dirty && !draft && <p className="review-note">Adjust the guides to obtain a valid preview.</p>}
             {outerChanged && draft && <p className="footnote">Estimated after rectifying the edited outline. Nonparallel inner edges are approximated by straight, axis-aligned lines.</p>}
           </section>
+          <GradeEstimates side={report.card_side} horizontal={horizontal} vertical={vertical}
+            dirty={dirty} provisional={dirty || report.geometry_status !== 'supported' || Boolean(report.centering.provisional)} />
           {outerChanged && <p className="review-note">Condition results below are from the saved analysis; apply changes to update them.</p>}
           <ConditionTable title="Corner whitening" section={report.whitening} names={CORNERS} />
           <ConditionTable title="Edge whitening" section={report.edge_whitening} names={EDGES} edges />
