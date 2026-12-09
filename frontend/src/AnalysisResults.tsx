@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { artifactUrl, correctGeometry, correctCentering, resetAnalysis, type AnalysisResponse, type ConditionReport } from './api'
-import BorderEditor, { type BorderMode } from './BorderEditor'
-import type { Corners, Lines } from './borderMath'
+import BorderEditor from './BorderEditor'
+import { centeringRatios, initialCorners, initialLines, reprojectLines, sameCorners, sameLines, type Corners, type Lines } from './borderMath'
 
 const CORNERS = ['top_left', 'top_right', 'bottom_left', 'bottom_right']
 const EDGES = ['top', 'right', 'bottom', 'left']
@@ -76,36 +76,65 @@ export default function AnalysisResults({ result, ready, onResult, onBusyChange 
   onBusyChange: (busy: boolean) => void
 }) {
   const { report, analysis_id: id } = result
-  const hasCenteringImage = report.card_side === 'back' || report.centering.status !== 'unsupported_layout'
-  const [view, setView] = useState(hasCenteringImage ? 'centering_preview.png' : 'rectified_preview.png')
-  const [imageError, setImageError] = useState(false)
-  const [mode, setMode] = useState<BorderMode | null>(null)
+  const p = report.preview_padding ?? 24
+  const starting = initialLines(report)
+  const [corners, setCorners] = useState<Corners>(() => initialCorners(p))
+  const [lines, setLines] = useState<Lines>(() => initialLines(report).lines)
   const [revision, setRevision] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const request = useRef<AbortController | null>(null)
   useEffect(() => () => request.current?.abort(), [])
 
-  async function save(action: BorderMode | 'reset', corners?: Corners, lines?: Lines) {
-    if (!ready || request.current) return
+  const outerChanged = !sameCorners(corners, initialCorners(p))
+  const innerChanged = !sameLines(lines, starting.lines)
+  const dirty = outerChanged || innerChanged
+  const projected = reprojectLines(corners, lines, p)
+  const draft = dirty && projected && (!starting.estimated || innerChanged) ? centeringRatios(projected, p) : null
+
+  function accept(updated: AnalysisResponse, pendingLines?: Lines) {
+    onResult(updated)
+    setCorners(initialCorners(updated.report.preview_padding ?? 24))
+    setLines(pendingLines ?? initialLines(updated.report).lines)
+    setRevision((value) => value + 1)
+  }
+
+  function discard() {
+    setCorners(initialCorners(p))
+    setLines(starting.lines)
+    setError(null)
+  }
+
+  async function save(reset = false) {
+    if (!ready || request.current || (!reset && (!dirty || (innerChanged && !projected)))) return
     const controller = new AbortController()
     request.current = controller
     setBusy(true)
     onBusyChange(true)
     setError(null)
+    let geometrySaved = false
     try {
-      const updated = action === 'reset' ? await resetAnalysis(id, controller.signal) :
-        action === 'outer' && corners ? await correctGeometry(id, corners, controller.signal) :
-        action === 'inner' && lines ? await correctCentering(id, lines, controller.signal) : null
-      if (!updated) throw new Error('Missing correction coordinates')
-      if (controller.signal.aborted) return
-      onResult(updated)
-      setRevision((value) => value + 1)
-      setImageError(false)
-      setMode(null)
-      setView(updated.report.card_side === 'back' || updated.report.centering.status !== 'unsupported_layout' ? 'centering_preview.png' : 'rectified_preview.png')
+      if (reset) {
+        const updated = await resetAnalysis(id, controller.signal)
+        if (!controller.signal.aborted) accept(updated)
+      } else {
+        if (outerChanged) {
+          const updated = await correctGeometry(id, corners, controller.signal)
+          if (controller.signal.aborted) return
+          geometrySaved = true
+          // Publish the successful revision before attempting a second independent PATCH.
+          accept(updated, innerChanged && projected ? projected : undefined)
+        }
+        if (innerChanged && projected) {
+          const updated = await correctCentering(id, projected, controller.signal)
+          if (!controller.signal.aborted) accept(updated)
+        }
+      }
     } catch (error: unknown) {
-      if (!controller.signal.aborted) setError(error instanceof Error ? error.message : 'Unexpected correction error.')
+      if (!controller.signal.aborted) {
+        const detail = error instanceof Error ? error.message : 'Unexpected correction error.'
+        setError(geometrySaved ? `Outer geometry was saved. Inner correction was not confirmed. ${detail} Check the report before retrying.` : detail)
+      }
     } finally {
       request.current = null
       if (!controller.signal.aborted) {
@@ -113,16 +142,6 @@ export default function AnalysisResults({ result, ready, onResult, onBusyChange 
         onBusyChange(false)
       }
     }
-  }
-
-  function openEditor(next: BorderMode) {
-    setError(null)
-    setMode(next)
-  }
-
-  function changeView(next: string) {
-    setImageError(false)
-    setView(next)
   }
 
   return (
@@ -135,32 +154,28 @@ export default function AnalysisResults({ result, ready, onResult, onBusyChange 
       <div className="results-grid">
         <div className="result-image-column">
           <div className="editor-actions">
-            <button type="button" disabled={!ready || busy || mode !== null} onClick={() => openEditor('outer')}>Edit outer borders</button>
-            <button type="button" disabled={!ready || busy || mode !== null} onClick={() => openEditor('inner')}>Edit inner borders</button>
-            <button type="button" disabled={!ready || busy || mode !== null} onClick={() => void save('reset')}>Reset analysis</button>
+            <button type="button" className="primary-button" disabled={!ready || busy || !dirty || (innerChanged && !projected)} onClick={() => void save()}>{busy ? 'Updating…' : 'Apply changes'}</button>
+            <button type="button" disabled={busy || !dirty} onClick={discard}>Discard edits</button>
+            <button type="button" disabled={!ready || busy} onClick={() => void save(true)}>Reset analysis</button>
           </div>
+          <BorderEditor key={revision} result={result} revision={revision} corners={corners} lines={lines}
+            busy={busy} disabled={!ready} estimated={starting.estimated} onCorners={setCorners} onLines={setLines} />
           {error && <p role="alert" className="error">{error}</p>}
           {busy && <p role="status" className="footnote">Updating analysis…</p>}
-          {mode ? <BorderEditor key={`${revision}-${mode}`} result={result} revision={revision} mode={mode} busy={busy} disabled={!ready}
-            onApply={(corners, lines) => void save(mode, corners, lines)} onCancel={() => { setMode(null); setError(null) }} /> : <>
-          <div className="preview-tabs" role="group" aria-label="Card view">
-            <button type="button" aria-pressed={view === 'rectified_preview.png'} onClick={() => changeView('rectified_preview.png')}>Rectified</button>
-            {hasCenteringImage && <button type="button" aria-pressed={view === 'centering_preview.png'} onClick={() => changeView('centering_preview.png')}>Centering</button>}
-          </div>
-          <div className="result-image">
-            {imageError ? <p role="alert" className="error">Could not load this image.</p> :
-              <img key={`${view}-${revision}`} src={`${artifactUrl(id, view)}?revision=${revision}`} alt={view === 'centering_preview.png' ? 'Card with centering guides' : 'Rectified card with outer outline'} onError={() => setImageError(true)} />}
-          </div>
-          <a className="result-link" href={`${artifactUrl(id, 'outline.png')}?revision=${revision}`} target="_blank" rel="noreferrer">View original outline ↗</a>
-          </>}
+          {!projected && dirty && <p className="review-note">Inner guides must fit inside the outer outline for a valid live measurement.</p>}
+          {outerChanged && <p className="footnote">Saving outer changes recalculates geometry and condition. {innerChanged ? 'Edited inner lines will be mapped onto the new preview and saved next.' : 'Inner borders will be detected again automatically.'}</p>}
+          <a className="result-link" href={`${artifactUrl(id, 'outline.png')}?revision=${revision}`} target="_blank" rel="noreferrer">View saved original outline ↗</a>
         </div>
         <div className="result-details">
           <section className="result-section">
             <h3>Centering</h3>
-            <p className="footnote"><Status value={report.centering.status} />{report.centering.provisional && ' · Requires review'}</p>
-            <Ratio title="Horizontal" labels={['Left', 'Right']} values={report.centering.horizontal} />
-            <Ratio title="Vertical" labels={['Top', 'Bottom']} values={report.centering.vertical} />
+            <p className="footnote">{dirty ? 'Live preview · Unsaved' : <><Status value={report.centering.status} />{report.centering.provisional && ' · Requires review'}</>}</p>
+            <Ratio title="Horizontal" labels={['Left', 'Right']} values={dirty ? draft?.horizontal ?? null : report.centering.horizontal} />
+            <Ratio title="Vertical" labels={['Top', 'Bottom']} values={dirty ? draft?.vertical ?? null : report.centering.vertical} />
+            {dirty && !draft && <p className="review-note">Adjust the guides to obtain a valid preview.</p>}
+            {outerChanged && draft && <p className="footnote">Estimated after rectifying the edited outline. Nonparallel inner edges are approximated by straight, axis-aligned lines.</p>}
           </section>
+          {outerChanged && <p className="review-note">Condition results below are from the saved analysis; apply changes to update them.</p>}
           <ConditionTable title="Corner whitening" section={report.whitening} names={CORNERS} />
           <ConditionTable title="Edge whitening" section={report.edge_whitening} names={EDGES} edges />
           <ConditionTable title="AI corner wear" section={report.corner_wear} names={CORNERS} ai />
