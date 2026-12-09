@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getBackendStatus, type BackendStatus } from './api'
+import AnalysisWorkspace from './AnalysisWorkspace'
 
 type Connection =
   | { status: 'loading' }
@@ -84,10 +85,7 @@ export default function App() {
         )}
         <p className="footnote">{ready ? `Service: ${connection.data.health.service}` : 'Waiting for a valid API response.'}</p>
       </section>
-      <section className="panel next-panel">
-        <h2>Card analysis</h2>
-        <p>Image upload and analysis results will be added in the next development step.</p>
-      </section>
+      <AnalysisWorkspace ready={ready} aiAvailable={aiAvailable} />
     </main>
   )
 }
