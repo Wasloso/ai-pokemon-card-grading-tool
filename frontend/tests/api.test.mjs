@@ -5,8 +5,22 @@ import {
   getBackendStatus,
   createAnalysis,
   artifactUrl,
-  parseAnalysisResponse
+  parseAnalysisResponse,
+  correctGeometry,
+  correctCentering,
+  resetAnalysis
 } from '../src/api.ts'
+
+import {
+  initialCorners,
+  initialLines,
+  moveCorner,
+  moveLine,
+  validCorners,
+  validLines,
+  centeringRatios,
+  previewSize
+} from '../src/borderMath.ts'
 
 const health = { status: 'ok', service: 'card-grader' }
 
@@ -279,4 +293,214 @@ test('constructs relative artifact URLs and rejects traversal', () => {
     () => artifactUrl('../other', 'rectified.png'),
     /Invalid artifact path/
   )
+})
+
+test('correction requests use the right methods and JSON payloads', async () => {
+  const controller = new AbortController()
+  const corners = initialCorners(24)
+  const lines = [55.7994, 617.9974, 57, 869]
+
+  let current
+
+  for (const [action, call, payload] of [
+    [
+      'geometry',
+      () => correctGeometry(id, corners, controller.signal, mock),
+      { preview_corners: corners }
+    ],
+    [
+      'centering',
+      () => correctCentering(id, lines, controller.signal, mock),
+      { preview_lines: lines }
+    ],
+    [
+      'reset',
+      () => resetAnalysis(id, controller.signal, mock),
+      undefined
+    ],
+  ]) {
+    current = { action, payload }
+    assert.deepEqual(await call(), result)
+  }
+
+  function mock(path, init) {
+    assert.equal(
+      path,
+      `/api/analyses/${id}/${current.action}`
+    )
+
+    assert.equal(
+      init.method,
+      current.action === 'reset' ? 'POST' : 'PATCH'
+    )
+
+    assert.equal(init.signal, controller.signal)
+    assert.equal(init.cache, 'no-store')
+
+    if (current.payload) {
+      assert.equal(
+        init.headers['Content-Type'],
+        'application/json'
+      )
+      assert.deepEqual(
+        JSON.parse(init.body),
+        current.payload
+      )
+    } else {
+      assert.equal(init.body, undefined)
+    }
+
+    return Promise.resolve(Response.json(result))
+  }
+})
+
+test('correction errors and mismatched analysis IDs are rejected', async () => {
+  await assert.rejects(
+    correctCentering(
+      id,
+      [54, 620, 57, 869],
+      undefined,
+      async () => Response.json(
+        { detail: 'Invalid card correction' },
+        { status: 422 }
+      )
+    ),
+    /HTTP 422.*Invalid card correction/
+  )
+
+  await assert.rejects(
+    resetAnalysis(
+      id,
+      undefined,
+      async () => Response.json({
+        ...result,
+        analysis_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+      })
+    ),
+    /Unexpected analysis ID/
+  )
+
+  await assert.rejects(
+    resetAnalysis(
+      '../bad',
+      undefined,
+      () => assert.fail('Unexpected request')
+    ),
+    /Invalid analysis ID/
+  )
+})
+
+test('preview dimensions and nominal corners include report padding', () => {
+  assert.deepEqual(
+    previewSize(24),
+    { width: 678, height: 928 }
+  )
+
+  assert.deepEqual(
+    initialCorners(24),
+    [[24, 24], [653, 24], [653, 903], [24, 903]]
+  )
+
+  assert.deepEqual(
+    initialCorners(10),
+    [[10, 10], [639, 10], [639, 889], [10, 889]]
+  )
+})
+
+test('outer corner edits reject crossed, concave or out-of-image points', () => {
+  const corners = initialCorners(24)
+
+  assert.ok(validCorners(corners, 24))
+
+  assert.ok(!validCorners([
+    corners[0], corners[2],
+    corners[1], corners[3]
+  ], 24))
+
+  assert.ok(!validCorners([
+    [24, 24], [653, 24],
+    [100, 100], [24, 903]
+  ], 24))
+
+  assert.ok(!validCorners([
+    [-1, 24], corners[1],
+    corners[2], corners[3]
+  ], 24))
+
+  assert.equal(
+    moveCorner(corners, 0, [660, 915], 24),
+    corners
+  )
+
+  assert.deepEqual(
+    moveCorner(corners, 0, [-5, 24], 24)[0],
+    [0, 24]
+  )
+})
+
+test('initial inner guides use measured margins and live ratios match the backend', () => {
+  const report = {
+    ...result.report,
+    preview_padding: 24,
+    centering: {
+      ...result.report.centering,
+      sides: {
+        left: {
+          status: 'measured',
+          margin_px: 28.7994
+        },
+        right: {
+          status: 'measured',
+          margin_px: 35.0026
+        },
+        top: {
+          status: 'measured',
+          margin_px: 33
+        },
+        bottom: {
+          status: 'measured',
+          margin_px: 34
+        }
+      }
+    }
+  }
+
+  const initial = initialLines(report)
+  assert.equal(initial.estimated, false)
+
+  const changed = moveLine(
+    initial.lines,
+    0,
+    initial.lines[0] + 3,
+    24
+  )
+
+  const ratios = centeringRatios(changed, 24)
+
+  assert.deepEqual(
+    ratios.horizontal.map(x => x.toFixed(2)),
+    ['47.60', '52.40']
+  )
+
+  assert.deepEqual(
+    ratios.vertical.map(x => x.toFixed(2)),
+    ['49.25', '50.75']
+  )
+
+  assert.ok(validLines(
+    moveLine(initial.lines, 0, 10000, 24),
+    24
+  ))
+
+  assert.equal(
+    centeringRatios([620, 57, 57, 869], 24),
+    null
+  )
+})
+
+test('missing centering measurements use explicitly estimated initial guides', () => {
+  const initial = initialLines(result.report)
+
+  assert.equal(initial.estimated, true)
+  assert.ok(validLines(initial.lines, 24))
 })

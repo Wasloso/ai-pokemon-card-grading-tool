@@ -73,3 +73,21 @@ button:focus-visible { outline: 2px solid #8eb3f4; outline-offset: 3px; }
 .condition-table tbody th { text-transform: capitalize; }
 .condition-table td { font-variant-numeric: tabular-nums; }
 @media (max-width: 700px) { .analysis-form, .results-grid { grid-template-columns: minmax(0, 1fr); } .result-image img { max-width: 400px; } }
+
+/* Interactive border editor */
+.editor-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.border-editor h3 { margin: 12px 0 6px; font-size: 1rem; }
+.editor-stage { position: relative; width: 100%; max-width: 560px; margin: 12px auto; background: #131d2b; }
+.editor-stage img, .editor-stage svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.editor-stage svg { touch-action: none; user-select: none; overflow: hidden; }
+.outer-guide, .outer-guide-shadow { fill: none; stroke: #ff0000; stroke-width: 2; vector-effect: non-scaling-stroke; pointer-events: none; }
+.outer-guide-shadow { stroke: #161616; stroke-width: 4; }
+.inner-guide { stroke: #00ff00; stroke-width: 2; vector-effect: non-scaling-stroke; pointer-events: none; }
+.outer-handle, .inner-handle { fill: #ff0000; stroke: white; stroke-width: 1.5; vector-effect: non-scaling-stroke; cursor: grab; }
+.inner-handle { fill: #00ff00; stroke: #182232; }
+.outer-handle:focus, .inner-handle:focus { outline: none; stroke: #fff; stroke-width: 3; }
+.line-hit { stroke: transparent; stroke-width: 22; pointer-events: stroke; }
+.vertical-hit { cursor: ew-resize; }
+.horizontal-hit { cursor: ns-resize; }
+.draft-ratios { display: grid; gap: 5px; font-variant-numeric: tabular-nums; background: #131d2b; border-radius: 8px; padding: 10px; }
+.draft-ratios small { color: #aebacc; }

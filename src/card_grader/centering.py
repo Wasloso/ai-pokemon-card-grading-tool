@@ -153,7 +153,7 @@ def draw_centering(image: np.ndarray, result: dict, *, padding: int = 0) -> np.n
 
     cv2.rectangle(overlay, (padding, padding),
         (width - 1 - padding, height - 1 - padding),
-        (255, 165, 0), 1)
+        (255, 0, 0), 2)
 
     for side in result.get("sides", {}).values():
         if side["status"] == "measured":

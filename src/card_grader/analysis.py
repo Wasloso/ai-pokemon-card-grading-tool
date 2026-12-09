@@ -259,7 +259,7 @@ def analyze_card(
         overlay,
         [points],
         True,
-        (0, 255, 0),
+        (255, 0, 0),
         3,
     )
 
@@ -284,13 +284,15 @@ def analyze_card(
         image, translation @ matrix, (width + 2 * padding, height + 2 * padding)
     )
 
+    Image.fromarray(preview).save(output / "rectified_clean_preview.png")
+
     if show_centering:
         Image.fromarray(
             draw_centering(preview, centering, padding=padding)).save(output / "centering_preview.png"
         )
 
     cv2.rectangle(preview, (padding, padding),
-                  (padding + width - 1, padding + height - 1), (0, 255, 0), 1)
+                  (padding + width - 1, padding + height - 1), (255, 0, 0), 2)
     Image.fromarray(preview).save(output / "rectified_preview.png")
 
     if show_centering:

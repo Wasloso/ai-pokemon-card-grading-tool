@@ -185,6 +185,7 @@ _ARTIFACT_PATHS = frozenset(
         "outline.png",
         "rectified.png",
         "rectified_preview.png",
+        "rectified_clean_preview.png",
         "centering.png",
         "centering_preview.png",
     }
@@ -365,7 +366,17 @@ def _correct_analysis(
             centering = centering_from_preview(correction.preview_lines, report)
             padding = report["preview_padding"]
             rectified = load_image(_stored_file(results / "rectified.png"))
-            preview = load_image(_stored_file(results / "rectified_preview.png"))
+
+            clean_preview = results / "rectified_clean_preview.png"
+
+            preview_path = (
+                clean_preview
+                if clean_preview.exists()
+                else results / "rectified_preview.png"
+            )
+
+            preview = load_image(_stored_file(preview_path))
+            
             if rectified.shape != (CARD_HEIGHT, CARD_WIDTH, 3):
                 raise HTTPException(status_code=500, detail="Stored analysis is invalid")
             if preview.shape != (CARD_HEIGHT + 2 * padding, CARD_WIDTH + 2 * padding, 3):

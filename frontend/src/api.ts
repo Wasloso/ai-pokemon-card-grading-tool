@@ -78,10 +78,12 @@ export interface AnalysisReport {
   card_side: CardSide
   geometry_status: string
   geometry_source: string
+  preview_padding?: number
   centering: {
     status: string
     horizontal: [number, number] | null
     vertical: [number, number] | null
+    sides?: Record<string, { status: string; margin_px?: number | null }>
     provisional?: boolean
   }
   whitening?: ConditionReport
@@ -130,8 +132,11 @@ export function parseAnalysisResponse(value: unknown): AnalysisResponse {
   const centering = report.centering
   if ((report.card_side !== 'front' && report.card_side !== 'back') ||
     typeof report.geometry_status !== 'string' || typeof report.geometry_source !== 'string' ||
+    (report.preview_padding !== undefined && (!isNumber(report.preview_padding, 0, 10000) || !Number.isInteger(report.preview_padding))) ||
     !isRecord(centering) || typeof centering.status !== 'string' ||
     !isPair(centering.horizontal) || !isPair(centering.vertical) ||
+    (centering.sides !== undefined && (!isRecord(centering.sides) || !Object.values(centering.sides).every((side) =>
+      isRecord(side) && typeof side.status === 'string' && (side.margin_px == null || isNumber(side.margin_px, 0, Number.MAX_SAFE_INTEGER))))) ||
     (centering.provisional !== undefined && typeof centering.provisional !== 'boolean') ||
     !['whitening', 'edge_whitening', 'corner_wear'].every((key) =>
       report[key] === undefined || isCondition(report[key]))) {
@@ -172,4 +177,37 @@ export function artifactUrl(analysisId: string, path: string): string {
     throw new Error('Invalid artifact path')
   }
   return `/api/analyses/${analysisId}/artifacts/${path}`
+}
+
+
+async function changeAnalysis(
+  id: string, action: 'geometry' | 'centering' | 'reset',
+  payload: object | undefined, signal?: AbortSignal, fetcher: typeof fetch = fetch,
+): Promise<AnalysisResponse> {
+  if (!UUID.test(id)) throw new Error('Invalid analysis ID')
+  const response = await fetcher(`/api/analyses/${id}/${action}`, {
+    method: action === 'reset' ? 'POST' : 'PATCH',
+    ...(payload === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
+    signal, cache: 'no-store',
+  })
+  if (!response.ok) {
+    const body: unknown = await response.json().catch(() => null)
+    const detail = isRecord(body) && typeof body.detail === 'string' ? `: ${body.detail}` : ''
+    throw new Error(`Correction failed (HTTP ${response.status})${detail}`)
+  }
+  const result = parseAnalysisResponse(await response.json())
+  if (result.analysis_id !== id) throw new Error('Unexpected analysis ID')
+  return result
+}
+
+export function correctGeometry(id: string, corners: import('./borderMath.ts').Corners, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
+  return changeAnalysis(id, 'geometry', { preview_corners: corners }, signal, fetcher)
+}
+
+export function correctCentering(id: string, lines: import('./borderMath.ts').Lines, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
+  return changeAnalysis(id, 'centering', { preview_lines: lines }, signal, fetcher)
+}
+
+export function resetAnalysis(id: string, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
+  return changeAnalysis(id, 'reset', undefined, signal, fetcher)
 }

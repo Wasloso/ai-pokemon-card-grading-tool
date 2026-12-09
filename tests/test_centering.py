@@ -127,7 +127,7 @@ def test_draw_outer_and_inner_lines():
     image[25:845, 20:600] = (220, 220, 210)
     result = measure_centering(image)
     overlay = draw_centering(image, result)
-    assert overlay[0, 10].tolist() == [255, 165, 0]
+    assert overlay[0, 10].tolist() == [255, 0, 0]
     margin = round(result['sides']['top']['margin_px'])
     assert overlay[margin, 315].tolist() == [0, 255, 0]
     assert image[0, 10].tolist() == [30, 65, 155]

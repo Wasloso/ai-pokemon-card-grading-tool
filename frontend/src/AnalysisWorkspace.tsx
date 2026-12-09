@@ -16,6 +16,7 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
   })
   const [result, setResult] = useState<AnalysisResponse | null>(null)
   const [busy, setBusy] = useState(false)
+  const [correctionBusy, setCorrectionBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const request = useRef<AbortController | null>(null)
 
@@ -50,7 +51,7 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
 
   async function analyze(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!file || !ready || request.current) return
+    if (!file || !ready || correctionBusy || request.current) return
     const controller = new AbortController()
     request.current = controller
     setBusy(true)
@@ -77,7 +78,7 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
         <h2 id="analysis-title">Card analysis</h2>
         <p>Upload one photo of a card. JPEG or PNG, up to 15 MiB.</p>
         <form onSubmit={analyze} aria-busy={busy}>
-          <fieldset className="analysis-form" disabled={busy}>
+          <fieldset className="analysis-form" disabled={busy || correctionBusy}>
             <div className="upload-preview">
               {preview ? <img src={preview} alt="Selected card" /> : <p>No image selected</p>}
               {file && <span className="footnote filename">{file.name}</span>}
@@ -116,7 +117,7 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
         {!ready && !busy && <p className="footnote">Connect to the backend before analyzing.</p>}
         {error && <p role="alert" className="error">{error}</p>}
       </section>
-      {result && <AnalysisResults key={result.analysis_id} result={result} />}
+      {result && <AnalysisResults key={result.analysis_id} result={result} ready={ready} onResult={setResult} onBusyChange={setCorrectionBusy} />}
     </>
   )
 }
