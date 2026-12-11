@@ -2,10 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { artifactUrl, correctGeometry, correctCentering, resetAnalysis, type AnalysisResponse, type ConditionReport } from './api'
 import BorderEditor from './BorderEditor'
 import GradeEstimates from './GradeEstimates'
+import DamageInspector from './DamageInspector'
+import { CORNER_NAMES, EDGE_NAMES, type DamageRegion } from './damageInspection'
 import { centeringRatios, initialCorners, initialLines, reprojectLines, sameCorners, sameLines, type Corners, type Lines } from './borderMath'
-
-const CORNERS = ['top_left', 'top_right', 'bottom_left', 'bottom_right']
-const EDGES = ['top', 'right', 'bottom', 'left']
 
 function percent(value: number | null | undefined): string {
   return value == null ? '—' : `${(value * 100).toFixed(2)}%`
@@ -34,10 +33,11 @@ function Ratio({ title, labels, values }: {
   )
 }
 
-function ConditionTable({ title, section, names, ai = false, edges = false }: {
+function ConditionTable({ title, section, names, ai = false, edges = false, onInspect }: {
   title: string
   section?: ConditionReport
-  names: string[]
+  names: readonly DamageRegion[]
+  onInspect: (region: DamageRegion) => void
   ai?: boolean
   edges?: boolean
 }) {
@@ -56,7 +56,7 @@ function ConditionTable({ title, section, names, ai = false, edges = false }: {
             <tbody>{names.map((name) => {
               const item = section.regions[name]
               return <tr key={name}>
-                <th scope="row">{name.replaceAll('_', ' ')}</th>
+                <th scope="row"><button type="button" className="damage-region-link" onClick={() => onInspect(name)}>{name.replaceAll('_', ' ')}</button></th>
                 <td>{item ? <Status value={ai ? item.prediction ?? item.status : item.status} /> : '—'}
                   {item?.provisional && <span className="review-mark" title="Requires review"> *</span>}</td>
                 <td>{percent(ai ? item?.worn_probability : item?.whitening_ratio)}</td>
@@ -82,6 +82,8 @@ export default function AnalysisResults({ result, ready, onResult, onBusyChange 
   const [corners, setCorners] = useState<Corners>(() => initialCorners(p))
   const [lines, setLines] = useState<Lines>(() => initialLines(report).lines)
   const [revision, setRevision] = useState(0)
+  const [selectedRegion, setSelectedRegion] = useState<DamageRegion>('top_left')
+  const damageRef = useRef<HTMLDivElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const request = useRef<AbortController | null>(null)
@@ -101,6 +103,12 @@ export default function AnalysisResults({ result, ready, onResult, onBusyChange 
     setCorners(initialCorners(updated.report.preview_padding ?? 24))
     setLines(pendingLines ?? initialLines(updated.report).lines)
     setRevision((value) => value + 1)
+  }
+
+  function inspect(region: DamageRegion) {
+    setSelectedRegion(region)
+    damageRef.current?.scrollIntoView({ block: 'start' })
+    damageRef.current?.focus({ preventScroll: true })
   }
 
   function discard() {
@@ -182,10 +190,13 @@ export default function AnalysisResults({ result, ready, onResult, onBusyChange 
           <GradeEstimates side={report.card_side} horizontal={horizontal} vertical={vertical}
             dirty={dirty} provisional={dirty || report.geometry_status !== 'supported' || Boolean(report.centering.provisional)} />
           {outerChanged && <p className="review-note">Condition results below are from the saved analysis; apply changes to update them.</p>}
-          <ConditionTable title="Corner whitening" section={report.whitening} names={CORNERS} />
-          <ConditionTable title="Edge whitening" section={report.edge_whitening} names={EDGES} edges />
-          <ConditionTable title="AI corner wear" section={report.corner_wear} names={CORNERS} ai />
+          <ConditionTable title="Corner whitening" section={report.whitening} names={CORNER_NAMES} onInspect={inspect} />
+          <ConditionTable title="Edge whitening" section={report.edge_whitening} names={EDGE_NAMES} onInspect={inspect} edges />
+          <ConditionTable title="AI corner wear" section={report.corner_wear} names={CORNER_NAMES} onInspect={inspect} ai />
         </div>
+      </div>
+      <div ref={damageRef} tabIndex={-1} className="damage-anchor">
+        <DamageInspector result={result} revision={revision} selected={selectedRegion} onSelect={setSelectedRegion} outerChanged={outerChanged} busy={busy} />
       </div>
       <p className="footnote">* Requires review. Whitening is a share of analyzed pixels, not a condition grade. AI scores are uncalibrated estimates of corner wear, not whitening measurements.</p>
       <p className="footnote filename">Analysis ID: {id}</p>

@@ -68,6 +68,14 @@ export interface Measurement {
   coverage?: number
   prediction?: 'clean' | 'worn'
   worn_probability?: number
+  file?: string
+  mask?: string
+  preview?: string
+  reason?: string | null
+  analysis_pixels?: number
+  evaluated_pixels?: number
+  segment_count?: number
+  measured_segments?: number
 }
 
 export interface ConditionReport extends Measurement {
@@ -86,6 +94,7 @@ export interface AnalysisReport {
     sides?: Record<string, { status: string; margin_px?: number | null }>
     provisional?: boolean
   }
+  regions?: Record<string, { file?: string; clipped?: boolean }>
   whitening?: ConditionReport
   edge_whitening?: ConditionReport
   corner_wear?: ConditionReport

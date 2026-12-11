@@ -1,506 +1,469 @@
-
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {
-  getBackendStatus,
-  createAnalysis,
-  artifactUrl,
-  parseAnalysisResponse,
-  correctGeometry,
-  correctCentering,
-  resetAnalysis
-} from '../src/api.ts'
-
-import {
-  initialCorners,
-  initialLines,
-  moveCorner,
-  moveLine,
-  validCorners,
-  validLines,
-  centeringRatios,
-  previewSize
-} from '../src/borderMath.ts'
+import { getBackendStatus, createAnalysis, artifactUrl, parseAnalysisResponse, correctGeometry, correctCentering, resetAnalysis } from '../src/api.ts'
 
 const health = { status: 'ok', service: 'card-grader' }
-
-function stub({
-  healthBody = health,
-  capabilities = { corner_wear: true },
-  status = 200
-} = {}) {
-  return async (path) =>
-    Response.json(
-      path === '/api/health' ? healthBody : capabilities,
-      { status }
-    )
+function stub({ healthBody = health, capabilities = { corner_wear: true }, status = 200 } = {}) {
+  return async (path) => Response.json(path === '/api/health' ? healthBody : capabilities, { status })
 }
 
 test('loads the real endpoint paths and passes the abort signal', async () => {
   const calls = []
   const controller = new AbortController()
-
-  const result = await getBackendStatus(
-    controller.signal,
-    async (path, options) => {
-      calls.push(path)
-      assert.equal(options.signal, controller.signal)
-      assert.equal(options.cache, 'no-store')
-      return stub()(path)
-    }
-  )
-
-  assert.deepEqual(calls, [
-    '/api/health',
-    '/api/capabilities'
-  ])
-
-  assert.deepEqual(result, {
-    health,
-    capabilities: { corner_wear: true }
+  const result = await getBackendStatus(controller.signal, async (path, options) => {
+    calls.push(path)
+    assert.equal(options.signal, controller.signal)
+    assert.equal(options.cache, 'no-store')
+    return stub()(path)
   })
+  assert.deepEqual(calls, ['/api/health', '/api/capabilities'])
+  assert.deepEqual(result, { health, capabilities: { corner_wear: true } })
 })
 
 test('disabled AI is a valid response', async () => {
-  const result = await getBackendStatus(
-    undefined,
-    stub({ capabilities: { corner_wear: false } })
-  )
-
+  const result = await getBackendStatus(undefined, stub({ capabilities: { corner_wear: false } }))
   assert.equal(result.capabilities.corner_wear, false)
 })
 
 test('rejects HTTP errors', async () => {
-  await assert.rejects(
-    getBackendStatus(undefined, stub({ status: 503 })),
-    /HTTP 503/
-  )
+  await assert.rejects(getBackendStatus(undefined, stub({ status: 503 })), /HTTP 503/)
 })
 
 test('rejects invalid health response', async () => {
-  await assert.rejects(
-    getBackendStatus(
-      undefined,
-      stub({ healthBody: { status: 'ok' } })
-    ),
-    /Unexpected health/
-  )
+  await assert.rejects(getBackendStatus(undefined, stub({ healthBody: { status: 'ok' } })), /Unexpected health/)
 })
 
 test('rejects invalid capabilities response', async () => {
-  await assert.rejects(
-    getBackendStatus(
-      undefined,
-      stub({ capabilities: { corner_wear: 'true' } })
-    ),
-    /Unexpected capabilities/
-  )
+  await assert.rejects(getBackendStatus(undefined, stub({ capabilities: { corner_wear: 'true' } })), /Unexpected capabilities/)
 })
 
 test('rejects malformed JSON', async () => {
-  await assert.rejects(
-    getBackendStatus(
-      undefined,
-      async () => new Response('not json')
-    ),
-    SyntaxError
-  )
+  await assert.rejects(getBackendStatus(undefined, async () => new Response('not json')), SyntaxError)
 })
 
 test('propagates network failure', async () => {
-  await assert.rejects(
-    getBackendStatus(undefined, async () => {
-      throw new TypeError('fetch failed')
-    }),
-    /fetch failed/
-  )
+  await assert.rejects(getBackendStatus(undefined, async () => { throw new TypeError('fetch failed') }), /fetch failed/)
 })
 
 const id = '7770bb50-aff0-44c8-8538-cc4181735443'
-
 const options = {
-  side: 'back',
-  whitening: true,
-  edge_whitening: false,
-  rotate_180: false,
-  corner_wear: true
+  side: 'back', whitening: true, edge_whitening: false,
+  rotate_180: false, corner_wear: true
 }
-
 const result = {
   analysis_id: id,
   report: {
-    card_side: 'back',
-    geometry_source: 'automatic',
-    geometry_status: 'supported',
-    centering: {
-      status: 'measured',
-      horizontal: [45.14, 54.86],
-      vertical: [49.25, 50.75]
-    },
-    whitening: {
-      status: 'partial',
-      regions: {
-        top_left: {
-          status: 'measured',
-          whitening_ratio: 0
-        },
-        top_right: {
-          status: 'unavailable',
-          whitening_ratio: null
-        }
-      }
-    }
+    card_side: 'back', geometry_source: 'automatic', geometry_status: 'supported',
+    centering: { status: 'measured', horizontal: [45.14, 54.86], vertical: [49.25, 50.75] },
+    whitening: { status: 'partial', regions: {
+      top_left: { status: 'measured', whitening_ratio: 0 },
+      top_right: { status: 'unavailable', whitening_ratio: null }
+    } }
   }
 }
-
-const image = new File(
-  ['image'],
-  'card.jpg',
-  { type: 'image/jpeg' }
-)
+const image = new File(['image'], 'card.jpg', { type: 'image/jpeg' })
 
 test('uploads image and all analysis options as multipart form data', async () => {
   const controller = new AbortController()
-
-  const response = await createAnalysis(
-    image,
-    options,
-    controller.signal,
-    async (path, init) => {
-      assert.equal(path, '/api/analyses')
-      assert.equal(init.method, 'POST')
-      assert.equal(init.signal, controller.signal)
-      assert.equal(init.headers, undefined)
-      assert.ok(init.body instanceof FormData)
-      assert.equal(
-        init.body.get('image').name,
-        image.name
-      )
-
-      for (const [key, value] of Object.entries(options)) {
-        assert.equal(
-          init.body.get(key),
-          String(value)
-        )
-      }
-
-      return Response.json(result, { status: 201 })
+  const response = await createAnalysis(image, options, controller.signal, async (path, init) => {
+    assert.equal(path, '/api/analyses')
+    assert.equal(init.method, 'POST')
+    assert.equal(init.signal, controller.signal)
+    assert.equal(init.headers, undefined)
+    assert.ok(init.body instanceof FormData)
+    assert.equal(init.body.get('image').name, image.name)
+    for (const [key, value] of Object.entries(options)) {
+      assert.equal(init.body.get(key), String(value))
     }
-  )
-
+    return Response.json(result, { status: 201 })
+  })
   assert.deepEqual(response, result)
 })
 
 test('reports backend analysis errors', async () => {
-  await assert.rejects(
-    createAnalysis(
-      image,
-      options,
-      undefined,
-      async () => Response.json(
-        { detail: 'Could not analyze the card image' },
-        { status: 422 }
-      )
-    ),
-    /HTTP 422.*Could not analyze/
-  )
+  await assert.rejects(createAnalysis(image, options, undefined, async () =>
+    Response.json({ detail: 'Could not analyze the card image' }, { status: 422 })
+  ), /HTTP 422.*Could not analyze/)
 })
 
 test('rejects empty or oversized uploads before sending', async () => {
   const noFetch = () => assert.fail('Unexpected request')
-
-  await assert.rejects(
-    createAnalysis(
-      new File([], 'empty.jpg'),
-      options,
-      undefined,
-      noFetch
-    ),
-    /Empty image/
-  )
-
-  const large = new File(
-    [new Uint8Array(15 * 1024 * 1024 + 1)],
-    'large.png'
-  )
-
-  await assert.rejects(
-    createAnalysis(
-      large,
-      options,
-      undefined,
-      noFetch
-    ),
-    /15 MiB/
-  )
+  await assert.rejects(createAnalysis(new File([], 'empty.jpg'), options, undefined, noFetch), /Empty image/)
+  const large = new File([new Uint8Array(15 * 1024 * 1024 + 1)], 'large.png')
+  await assert.rejects(createAnalysis(large, options, undefined, noFetch), /15 MiB/)
 })
 
 test('preserves zero, unavailable measurements and extra report fields', () => {
   const data = structuredClone(result)
-
   data.report.centering.vertical = null
-  data.report.homography = [
-    [1, 0, 0],
-    [0, 1, 0],
-    [0, 0, 1]
-  ]
-
-  assert.deepEqual(
-    parseAnalysisResponse(data),
-    data
-  )
+  data.report.homography = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+  assert.deepEqual(parseAnalysisResponse(data), data)
 })
 
 test('rejects invalid analysis response and metrics', () => {
-  assert.throws(
-    () => parseAnalysisResponse({
-      ...result,
-      analysis_id: '../other'
-    }),
-    /Unexpected analysis response/
-  )
-
+  assert.throws(() => parseAnalysisResponse({ ...result, analysis_id: '../other' }), /Unexpected analysis response/)
   const data = structuredClone(result)
-
   data.report.whitening.regions.top_left.whitening_ratio = 2
-
-  assert.throws(
-    () => parseAnalysisResponse(data),
-    /Unexpected analysis report/
-  )
-
+  assert.throws(() => parseAnalysisResponse(data), /Unexpected analysis report/)
   data.report.whitening.regions.top_left.whitening_ratio = 0
   data.report.centering.horizontal = ['45', 55]
-
-  assert.throws(
-    () => parseAnalysisResponse(data),
-    /Unexpected analysis report/
-  )
+  assert.throws(() => parseAnalysisResponse(data), /Unexpected analysis report/)
 })
 
 test('constructs relative artifact URLs and rejects traversal', () => {
-  assert.equal(
-    artifactUrl(id, 'edge_whitening/left_preview.png'),
-    `/api/analyses/${id}/artifacts/edge_whitening/left_preview.png`
-  )
-
-  assert.throws(
-    () => artifactUrl(id, '../source.png'),
-    /Invalid artifact path/
-  )
-
-  assert.throws(
-    () => artifactUrl('../other', 'rectified.png'),
-    /Invalid artifact path/
-  )
+  assert.equal(artifactUrl(id, 'edge_whitening/left_preview.png'),
+    `/api/analyses/${id}/artifacts/edge_whitening/left_preview.png`)
+  assert.throws(() => artifactUrl(id, '../source.png'), /Invalid artifact path/)
+  assert.throws(() => artifactUrl('../other', 'rectified.png'), /Invalid artifact path/)
 })
+
+import { initialCorners, initialLines, moveCorner, moveLine, validCorners, validLines, centeringRatios, previewSize, reprojectLines, moveOuterEdge, moveDraftLine, sameCorners, sameLines } from '../src/borderMath.ts'
 
 test('correction requests use the right methods and JSON payloads', async () => {
   const controller = new AbortController()
   const corners = initialCorners(24)
   const lines = [55.7994, 617.9974, 57, 869]
-
   let current
-
   for (const [action, call, payload] of [
-    [
-      'geometry',
-      () => correctGeometry(id, corners, controller.signal, mock),
-      { preview_corners: corners }
-    ],
-    [
-      'centering',
-      () => correctCentering(id, lines, controller.signal, mock),
-      { preview_lines: lines }
-    ],
-    [
-      'reset',
-      () => resetAnalysis(id, controller.signal, mock),
-      undefined
-    ],
+    ['geometry', () => correctGeometry(id, corners, controller.signal, mock), { preview_corners: corners }],
+    ['centering', () => correctCentering(id, lines, controller.signal, mock), { preview_lines: lines }],
+    ['reset', () => resetAnalysis(id, controller.signal, mock), undefined],
   ]) {
     current = { action, payload }
     assert.deepEqual(await call(), result)
   }
-
   function mock(path, init) {
-    assert.equal(
-      path,
-      `/api/analyses/${id}/${current.action}`
-    )
-
-    assert.equal(
-      init.method,
-      current.action === 'reset' ? 'POST' : 'PATCH'
-    )
-
+    assert.equal(path, `/api/analyses/${id}/${current.action}`)
+    assert.equal(init.method, current.action === 'reset' ? 'POST' : 'PATCH')
     assert.equal(init.signal, controller.signal)
     assert.equal(init.cache, 'no-store')
-
     if (current.payload) {
-      assert.equal(
-        init.headers['Content-Type'],
-        'application/json'
-      )
-      assert.deepEqual(
-        JSON.parse(init.body),
-        current.payload
-      )
-    } else {
-      assert.equal(init.body, undefined)
-    }
-
+      assert.equal(init.headers['Content-Type'], 'application/json')
+      assert.deepEqual(JSON.parse(init.body), current.payload)
+    } else assert.equal(init.body, undefined)
     return Promise.resolve(Response.json(result))
   }
 })
 
 test('correction errors and mismatched analysis IDs are rejected', async () => {
-  await assert.rejects(
-    correctCentering(
-      id,
-      [54, 620, 57, 869],
-      undefined,
-      async () => Response.json(
-        { detail: 'Invalid card correction' },
-        { status: 422 }
-      )
-    ),
-    /HTTP 422.*Invalid card correction/
-  )
-
-  await assert.rejects(
-    resetAnalysis(
-      id,
-      undefined,
-      async () => Response.json({
-        ...result,
-        analysis_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
-      })
-    ),
-    /Unexpected analysis ID/
-  )
-
-  await assert.rejects(
-    resetAnalysis(
-      '../bad',
-      undefined,
-      () => assert.fail('Unexpected request')
-    ),
-    /Invalid analysis ID/
-  )
+  await assert.rejects(correctCentering(id, [54, 620, 57, 869], undefined,
+    async () => Response.json({ detail: 'Invalid card correction' }, { status: 422 })), /HTTP 422.*Invalid card correction/)
+  await assert.rejects(resetAnalysis(id, undefined, async () => Response.json({ ...result,
+    analysis_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' })), /Unexpected analysis ID/)
+  await assert.rejects(resetAnalysis('../bad', undefined, () => assert.fail('Unexpected request')), /Invalid analysis ID/)
 })
 
 test('preview dimensions and nominal corners include report padding', () => {
-  assert.deepEqual(
-    previewSize(24),
-    { width: 678, height: 928 }
-  )
-
-  assert.deepEqual(
-    initialCorners(24),
-    [[24, 24], [653, 24], [653, 903], [24, 903]]
-  )
-
-  assert.deepEqual(
-    initialCorners(10),
-    [[10, 10], [639, 10], [639, 889], [10, 889]]
-  )
+  assert.deepEqual(previewSize(24), { width: 678, height: 928 })
+  assert.deepEqual(initialCorners(24), [[24, 24], [653, 24], [653, 903], [24, 903]])
+  assert.deepEqual(initialCorners(10), [[10, 10], [639, 10], [639, 889], [10, 889]])
 })
 
 test('outer corner edits reject crossed, concave or out-of-image points', () => {
   const corners = initialCorners(24)
-
   assert.ok(validCorners(corners, 24))
-
-  assert.ok(!validCorners([
-    corners[0], corners[2],
-    corners[1], corners[3]
-  ], 24))
-
-  assert.ok(!validCorners([
-    [24, 24], [653, 24],
-    [100, 100], [24, 903]
-  ], 24))
-
-  assert.ok(!validCorners([
-    [-1, 24], corners[1],
-    corners[2], corners[3]
-  ], 24))
-
-  assert.equal(
-    moveCorner(corners, 0, [660, 915], 24),
-    corners
-  )
-
-  assert.deepEqual(
-    moveCorner(corners, 0, [-5, 24], 24)[0],
-    [0, 24]
-  )
+  assert.ok(!validCorners([corners[0], corners[2], corners[1], corners[3]], 24))
+  assert.ok(!validCorners([[24, 24], [653, 24], [100, 100], [24, 903]], 24))
+  assert.ok(!validCorners([[-1, 24], corners[1], corners[2], corners[3]], 24))
+  assert.equal(moveCorner(corners, 0, [660, 915], 24), corners)
+  assert.deepEqual(moveCorner(corners, 0, [-5, 24], 24)[0], [0, 24])
 })
 
 test('initial inner guides use measured margins and live ratios match the backend', () => {
-  const report = {
-    ...result.report,
-    preview_padding: 24,
-    centering: {
-      ...result.report.centering,
-      sides: {
-        left: {
-          status: 'measured',
-          margin_px: 28.7994
-        },
-        right: {
-          status: 'measured',
-          margin_px: 35.0026
-        },
-        top: {
-          status: 'measured',
-          margin_px: 33
-        },
-        bottom: {
-          status: 'measured',
-          margin_px: 34
-        }
-      }
-    }
-  }
-
+  const report = { ...result.report, preview_padding: 24, centering: { ...result.report.centering,
+    sides: { left: { status: 'measured', margin_px: 28.7994 }, right: { status: 'measured', margin_px: 35.0026 },
+      top: { status: 'measured', margin_px: 33 }, bottom: { status: 'measured', margin_px: 34 } } } }
   const initial = initialLines(report)
   assert.equal(initial.estimated, false)
-
-  const changed = moveLine(
-    initial.lines,
-    0,
-    initial.lines[0] + 3,
-    24
-  )
-
+  const changed = moveLine(initial.lines, 0, initial.lines[0] + 3, 24)
   const ratios = centeringRatios(changed, 24)
-
-  assert.deepEqual(
-    ratios.horizontal.map(x => x.toFixed(2)),
-    ['47.60', '52.40']
-  )
-
-  assert.deepEqual(
-    ratios.vertical.map(x => x.toFixed(2)),
-    ['49.25', '50.75']
-  )
-
-  assert.ok(validLines(
-    moveLine(initial.lines, 0, 10000, 24),
-    24
-  ))
-
-  assert.equal(
-    centeringRatios([620, 57, 57, 869], 24),
-    null
-  )
+  assert.deepEqual(ratios.horizontal.map(x => x.toFixed(2)), ['47.60', '52.40'])
+  assert.deepEqual(ratios.vertical.map(x => x.toFixed(2)), ['49.25', '50.75'])
+  assert.ok(validLines(moveLine(initial.lines, 0, 10000, 24), 24))
+  assert.equal(centeringRatios([620, 57, 57, 869], 24), null)
 })
 
 test('missing centering measurements use explicitly estimated initial guides', () => {
   const initial = initialLines(result.report)
-
   assert.equal(initial.estimated, true)
   assert.ok(validLines(initial.lines, 24))
+})
+
+
+const referenceLines = [52.7994, 617.9974, 57, 869]
+
+function near(actual, expected) {
+  assert.ok(actual)
+  assert.equal(actual.length, expected.length)
+  actual.forEach((value, i) => assert.ok(Math.abs(value - expected[i]) < 1e-6, `${value} != ${expected[i]}`))
+}
+
+test('nominal geometry leaves inner guides unchanged', () => {
+  near(reprojectLines(initialCorners(24), referenceLines, 24), referenceLines)
+})
+
+test('moving the outer left edge updates live centering', () => {
+  const corners = moveOuterEdge(initialCorners(24), 3, 3, 24)
+  assert.deepEqual(corners, [[27, 24], [653, 24], [653, 903], [27, 903]])
+  const lines = reprojectLines(corners, referenceLines, 24)
+  const ratios = centeringRatios(lines, 24)
+  near(ratios.horizontal, [100 * (28.7994 - 3) / (28.7994 - 3 + 35.0026), 100 * 35.0026 / (28.7994 - 3 + 35.0026)])
+  near(ratios.vertical, [100 * 33 / 67, 100 * 34 / 67])
+})
+
+test('perspective reprojection agrees with OpenCV reference', () => {
+  const corners = [[20, 22], [659, 28], [648, 908], [28, 899]]
+  near(reprojectLines(corners, referenceLines, 24),
+    [52.81374684009337, 617.6604390285956, 55.14241502665004, 867.5121897336319])
+})
+
+test('inner rectangle outside edited outer geometry has no valid ratio', () => {
+  const corners = moveOuterEdge(initialCorners(24), 3, 40, 24)
+  assert.equal(reprojectLines(corners, referenceLines, 24), null)
+  assert.equal(reprojectLines(initialCorners(24), [600, 50, 57, 869], 24), null)
+})
+
+test('outer edge dragging rejects invalid geometry and leaves other endpoints unchanged', () => {
+  const corners = initialCorners(24)
+  assert.equal(moveOuterEdge(corners, 0, -30, 24), corners)
+  assert.deepEqual(moveOuterEdge(corners, 0, 5, 24), [[24, 29], [653, 29], [653, 903], [24, 903]])
+})
+
+test('draft guides may extend into padding but cannot cross, and comparisons tolerate floating error', () => {
+  const lines = moveDraftLine(referenceLines, 0, 10, 24)
+  assert.equal(lines[0], 10)
+  assert.ok(moveDraftLine(lines, 0, 10000, 24)[0] < lines[1])
+  assert.ok(sameLines(referenceLines, reprojectLines(initialCorners(24), referenceLines, 24)))
+  assert.ok(sameCorners(initialCorners(24), initialCorners(24)))
+  assert.ok(!sameCorners(initialCorners(24), moveOuterEdge(initialCorners(24), 0, 1, 24)))
+})
+
+// Centering-only grading estimates
+import { estimateCenteringGrades, worstCentering, GRADING_STANDARDS } from '../src/gradingStandards.ts'
+
+function estimateFor(grader, side, worst) {
+  return estimateCenteringGrades(side, [worst, 100 - worst], [50, 50])
+    .find((estimate) => estimate.grader === grader)
+}
+
+function expectedGrade(grader, side, worst, grade, limit) {
+  assert.deepEqual(estimateFor(grader, side, worst), {
+    grader, status: 'matched', grades: Array.isArray(grade) ? grade : [grade], limit
+  })
+}
+
+test('PSA front thresholds are inclusive and select the highest listed grade', () => {
+  for (const [worst, grade, limit] of [
+    [50, '10', 55], [55, '10', 55], [55.001, '9', 60],
+    [60, '9', 60], [60.001, '8', 65], [65, '8', 65],
+    [70, '7', 70], [70.001, '6', 80], [80, '6', 80],
+    [80.001, '5', 85], [85, '5', 85]
+  ]) expectedGrade('PSA', 'front', worst, grade, limit)
+  assert.deepEqual(estimateFor('PSA', 'front', 85.001), {
+    grader: 'PSA', status: 'below_listed', lowest: '4', limit: 85
+  })
+})
+
+test('PSA and CGC back thresholds choose the highest grade when lower grades share a limit', () => {
+  for (const grader of ['PSA', 'CGC']) {
+    expectedGrade(grader, 'back', 75, '10', 75)
+    expectedGrade(grader, 'back', 75.001, '9', 90)
+    expectedGrade(grader, 'back', 90, '9', 90)
+  }
+
+  assert.deepEqual(estimateFor('PSA', 'back', 90.001), {
+    grader: 'PSA',
+    status: 'below_listed',
+    lowest: '4',
+    limit: 90
+  })
+
+  expectedGrade('CGC', 'back', 90.001, '3', 100)
+  expectedGrade('CGC', 'back', 100, '3', 100)
+  expectedGrade('CGC', 'back', 50, 'Pristine 10', 50)
+  expectedGrade('CGC', 'back', 50.001, '10', 75)
+})
+
+test('CGC front includes pristine and the supplied fractional grades', () => {
+  for (const [worst, grade, limit] of [
+    [50, 'Pristine 10', 50], [50.001, '10', 55], [55, '10', 55],
+    [60, '9', 60], [65, '8', 65], [70, '7', 70], [75, '6', 75],
+    [80, '5', 80], [80.001, '4.5', 85], [85, '4.5', 85],
+    [85.001, '3.5', 90], [90, '3.5', 90]
+  ]) expectedGrade('CGC', 'front', worst, grade, limit)
+  assert.deepEqual(estimateFor('CGC', 'front', 90.001), {
+    grader: 'CGC', status: 'below_listed', lowest: '3', limit: 90
+  })
+})
+
+test('BGS front reports both top labels and honors the shared 9 and 9.5 threshold', () => {
+  expectedGrade('BGS', 'front', 50, ['Black Label 10', 'Pristine 10'], 50)
+  for (const [worst, grade, limit] of [
+    [50.001, '9.5', 55], [55, '9.5', 55], [55.001, '8', 60],
+    [60, '8', 60], [65, '7', 65], [70, '6', 70], [75, '5', 75],
+    [80, '4', 80], [85, '3', 85], [90, '2', 90], [90.001, '1', 100], [100, '1', 100]
+  ]) expectedGrade('BGS', 'front', worst, grade, limit)
+})
+
+test('BGS back uses its distinct limits down to 100/0', () => {
+  expectedGrade('BGS', 'back', 55, ['Black Label 10', 'Pristine 10'], 55)
+  for (const [worst, grade, limit] of [
+    [55.001, '9.5', 60], [60, '9.5', 60], [60.001, '9', 70],
+    [70, '9', 70], [80, '8', 80], [90, '7', 90],
+    [90.001, '6', 95], [95, '6', 95], [95.001, '4', 100], [100, '4', 100]
+  ]) expectedGrade('BGS', 'back', worst, grade, limit)
+})
+
+test('grades use the worse axis and are independent of margin order', () => {
+  const a = estimateCenteringGrades('front', [49, 51], [42, 58])
+  const b = estimateCenteringGrades('front', [58, 42], [51, 49])
+  assert.deepEqual(a, b)
+  assert.deepEqual(a.map((item) => item.grades), [['9'], ['9'], ['8']])
+  assert.equal(worstCentering([49, 51], [42, 58]), 58)
+})
+
+test('missing or invalid ratios cannot produce a grading estimate', () => {
+  for (const ratio of [null, [0, 0], [NaN, 50], [Infinity, 0], [105, -5], [30, 50], [50]]) {
+    assert.equal(worstCentering(ratio, [50, 50]), null)
+    assert.ok(estimateCenteringGrades('back', ratio, [50, 50]).every((item) => item.status === 'unavailable'))
+    assert.ok(estimateCenteringGrades('front', [50, 50], ratio).every((item) => item.status === 'unavailable'))
+  }
+})
+
+test('all supplied grade thresholds remain represented, including duplicate limits', () => {
+  assert.deepEqual(
+    Object.values(GRADING_STANDARDS).map((rules) => rules.length),
+    [7, 10, 12]
+  )
+
+  assert.deepEqual(GRADING_STANDARDS.PSA.at(-1), {
+    grade: '4', front: 85, back: 90
+  })
+
+  assert.deepEqual(GRADING_STANDARDS.CGC.at(-1), {
+    grade: '3', front: 90, back: 100
+  })
+
+  assert.deepEqual(
+    GRADING_STANDARDS.BGS.find((rule) => rule.grade === '9'),
+    { grade: '9', front: 55, back: 70 }
+  )
+
+  assert.equal(
+    GRADING_STANDARDS.BGS.find((rule) => rule.grade === '5').back,
+    95
+  )
+
+  for (const grade of ['4', '3', '2', '1']) {
+    assert.equal(
+      GRADING_STANDARDS.BGS.find((rule) => rule.grade === grade).back,
+      100
+    )
+  }
+})
+
+test('live border adjustments change the grade estimate using the same displayed ratios', () => {
+  const p = 24
+  const lines = [p + 28, p + 629 - 32, p + 30, p + 879 - 30]
+  const before = centeringRatios(lines, p)
+  assert.deepEqual(estimateCenteringGrades('front', before.horizontal, before.vertical).map((item) => item.grades), [['10'], ['10'], ['9.5']])
+  const changed = centeringRatios(moveDraftLine(lines, 0, p + 20, p), p)
+  assert.deepEqual(estimateCenteringGrades('front', changed.horizontal, changed.vertical).map((item) => item.grades), [['8'], ['8'], ['7']])
+})
+
+import { inspectRegion, availableView, inspectionUrl, CORNER_NAMES, EDGE_NAMES } from '../src/damageInspection.ts'
+
+function inspectionReport() {
+  return {
+    ...structuredClone(result.report),
+    regions: Object.fromEntries(CORNER_NAMES.map(name => [name, { file: `${name}.png` }])),
+    whitening: { status: 'measured', regions: Object.fromEntries(CORNER_NAMES.map(name => [name, {
+      status: 'measured', whitening_ratio: 0, candidate_pixels: 0,
+      preview: `whitening/${name}_preview.png`, mask: `whitening/${name}_mask.png`
+    }])) },
+    edge_whitening: { status: 'partial', regions: Object.fromEntries(EDGE_NAMES.map(name => [name, {
+      status: 'partial', file: `edge_whitening/${name}.png`,
+      preview: `edge_whitening/${name}_preview.png`, mask: `edge_whitening/${name}_mask.png`,
+      coverage: 0.8, whitening_ratio: 0.01, candidate_pixels: 10, segment_count: 9, measured_segments: 7
+    }])) },
+    corner_wear: { status: 'predicted', regions: { top_left: { status: 'predicted', prediction: 'worn', worn_probability: 0.75 } } }
+  }
+}
+
+test('inspection resolves all eight native crops and their reported masks', () => {
+  const report = inspectionReport()
+  for (const name of [...CORNER_NAMES, ...EDGE_NAMES]) {
+    const item = inspectRegion(report, name)
+    const isCorner = CORNER_NAMES.includes(name)
+    const folder = isCorner ? 'whitening' : 'edge_whitening'
+    assert.equal(item.paths.original, isCorner ? `${name}.png` : `${folder}/${name}.png`)
+    assert.equal(item.paths.preview, `${folder}/${name}_preview.png`)
+    assert.equal(item.paths.mask, `${folder}/${name}_mask.png`)
+    assert.equal(item.kind, isCorner ? 'corner' : 'edge')
+  }
+})
+
+test('corner inspection keeps zero whitening separate from AI wear', () => {
+  const item = inspectRegion(inspectionReport(), 'top_left')
+  assert.equal(item.measurement.whitening_ratio, 0)
+  assert.equal(item.measurement.candidate_pixels, 0)
+  assert.equal(item.ai.worn_probability, 0.75)
+  assert.equal(inspectRegion(inspectionReport(), 'top').ai, undefined)
+})
+
+test('partial edge exposes measured coverage and real mask', () => {
+  const item = inspectRegion(inspectionReport(), 'left')
+  assert.equal(item.status, 'partial')
+  assert.equal(item.measurement.coverage, 0.8)
+  assert.equal(item.measurement.measured_segments, 7)
+  assert.equal(availableView(item, 'mask'), 'mask')
+})
+
+test('unavailable measurement never advertises a mask or overlay', () => {
+  const report = inspectionReport()
+  Object.assign(report.edge_whitening.regions.left, { status: 'unavailable', reason: 'insufficient_blue_reference', whitening_ratio: null })
+  const item = inspectRegion(report, 'left')
+  assert.equal(item.reason, 'insufficient_blue_reference')
+  assert.equal(item.measurement.whitening_ratio, null)
+  assert.deepEqual(item.paths, { original: 'edge_whitening/left.png', preview: null, mask: null })
+  assert.equal(availableView(item, 'mask'), 'original')
+})
+
+test('disabled detectors do not prevent viewing an exported corner crop', () => {
+  const report = inspectionReport()
+  delete report.whitening
+  delete report.edge_whitening
+  const corner = inspectRegion(report, 'top_left')
+  const edge = inspectRegion(report, 'left')
+  assert.equal(corner.status, 'not_requested')
+  assert.equal(availableView(corner, 'preview'), 'original')
+  assert.equal(edge.status, 'not_requested')
+  assert.equal(availableView(edge, 'original'), null)
+})
+
+test('unsupported layout is distinct from a measured zero', () => {
+  const report = inspectionReport()
+  report.edge_whitening = { status: 'unsupported_layout', reason: 'supported_border_required', regions: {} }
+  const item = inspectRegion(report, 'left')
+  assert.equal(item.status, 'unsupported_layout')
+  assert.equal(item.reason, 'supported_border_required')
+  assert.equal(item.measurement, undefined)
+  assert.equal(availableView(item, 'mask'), null)
+})
+
+test('inspection rejects missing or unexpected artifact paths rather than guessing', () => {
+  const report = inspectionReport()
+  report.regions.top_left.file = '../source.png'
+  report.whitening.regions.top_left.mask = 'whitening/top_right_mask.png'
+  delete report.whitening.regions.top_left.preview
+  const item = inspectRegion(report, 'top_left')
+  assert.deepEqual(item.paths, { original: null, preview: null, mask: null })
+  assert.throws(() => inspectRegion(report, '../bad'), /Invalid damage region/)
+})
+
+test('inspection URLs track the active revision and never request missing images', () => {
+  const item = inspectRegion(inspectionReport(), 'left')
+  assert.equal(inspectionUrl(id, item, 'preview', 3), `/api/analyses/${id}/artifacts/edge_whitening/left_preview.png?revision=3`)
+  assert.notEqual(inspectionUrl(id, item, 'preview', 2), inspectionUrl(id, item, 'preview', 3))
+  assert.equal(inspectionUrl(id, { ...item, paths: { ...item.paths, mask: null } }, 'mask', 3), null)
 })
