@@ -1,4 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { LENS_SIZE, lensSample, lensPosition } from './magnifierMath'
 import type { AnalysisResponse } from './api'
 import { availableView, inspectRegion, inspectionUrl, REGION_LABELS, type DamageRegion, type DamageView } from './damageInspection'
 
@@ -20,10 +22,59 @@ function CropImage({ url, alt }: { url: string; alt: string }) {
   const [size, setSize] = useState<{ width: number; height: number } | null>(null)
   const [failed, setFailed] = useState(false)
   const scale = zoom === 'double' ? 2 : 1
+  const lens = useRef<HTMLDivElement>(null)
+  const canvas = useRef<HTMLCanvasElement>(null)
+
+  function hideLens() {
+    if (lens.current) lens.current.hidden = true
+  }
+
+  useEffect(() => {
+    const hide = () => { if (lens.current) lens.current.hidden = true }
+    window.addEventListener('scroll', hide, true)
+    window.addEventListener('resize', hide)
+    window.addEventListener('blur', hide)
+    return () => {
+      window.removeEventListener('scroll', hide, true)
+      window.removeEventListener('resize', hide)
+      window.removeEventListener('blur', hide)
+    }
+  }, [])
+
+  function showLens(event: PointerEvent<HTMLImageElement>) {
+    const image = event.currentTarget
+    const surface = canvas.current
+    const popup = lens.current
+    if (event.pointerType === 'touch' || !surface || !popup || !image.complete || !size || failed) {
+      hideLens()
+      return
+    }
+    const sample = lensSample(image.getBoundingClientRect(), image.naturalWidth, image.naturalHeight,
+      event.clientX, event.clientY)
+    const position = lensPosition(event.clientX, event.clientY, window.innerWidth, window.innerHeight)
+    const context = surface.getContext('2d')
+    if (!sample || !position || !context) { hideLens(); return }
+
+    const pixels = Math.round(LENS_SIZE * Math.min(2, window.devicePixelRatio || 1))
+    if (surface.width !== pixels || surface.height !== pixels) {
+      surface.width = pixels
+      surface.height = pixels
+    }
+    context.setTransform(pixels / LENS_SIZE, 0, 0, pixels / LENS_SIZE, 0, 0)
+    context.fillStyle = '#080c12'
+    context.fillRect(0, 0, LENS_SIZE, LENS_SIZE)
+    context.imageSmoothingEnabled = false
+    const { sx, sy, sw, sh, dx, dy, dw, dh } = sample
+    // Draw from the already loaded image, not a second HTTP request.
+    context.drawImage(image, sx, sy, sw, sh, dx, dy, dw, dh)
+    popup.style.left = `${position.left}px`
+    popup.style.top = `${position.top}px`
+    popup.hidden = false
+  }
   return <>
     <div className="damage-zoom" role="group" aria-label="Crop magnification">
       {([['fit', 'Fit'], ['native', '100%'], ['double', '200%']] as const).map(([id, label]) =>
-        <button key={id} type="button" aria-pressed={zoom === id} disabled={!size || failed} onClick={() => setZoom(id)}>{label}</button>)}
+        <button key={id} type="button" aria-pressed={zoom === id} disabled={!size || failed} onClick={() => { hideLens(); setZoom(id) }}>{label}</button>)}
       {size && !failed && <span className="footnote">{size.width} × {size.height} px</span>}
     </div>
     {failed ? <p role="alert" className="error">This image could not be loaded. Check the backend or create a new analysis.</p> :
@@ -31,8 +82,14 @@ function CropImage({ url, alt }: { url: string; alt: string }) {
         <img src={url} alt={alt} draggable={false}
           style={zoom !== 'fit' && size ? { width: size.width * scale, height: size.height * scale } : undefined}
           onLoad={(event) => setSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
-          onError={() => setFailed(true)} />
+          onPointerEnter={showLens} onPointerMove={showLens}
+          onPointerLeave={hideLens} onPointerCancel={hideLens}
+          onError={() => { hideLens(); setFailed(true) }} />
       </div>}
+    {!failed && <p className="footnote damage-lens-hint">Hover over the image to magnify local details.</p>}
+    {createPortal(<div ref={lens} className="damage-lens" hidden aria-hidden="true">
+      <canvas ref={canvas} width={LENS_SIZE} height={LENS_SIZE} />
+    </div>, document.body)}
     {zoom !== 'fit' && !failed && <p className="footnote">Scroll to inspect the full crop. Magnification does not add image detail.</p>}
   </>
 }

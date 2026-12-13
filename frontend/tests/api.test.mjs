@@ -270,14 +270,9 @@ test('PSA and CGC back thresholds choose the highest grade when lower grades sha
     expectedGrade(grader, 'back', 75.001, '9', 90)
     expectedGrade(grader, 'back', 90, '9', 90)
   }
-
   assert.deepEqual(estimateFor('PSA', 'back', 90.001), {
-    grader: 'PSA',
-    status: 'below_listed',
-    lowest: '4',
-    limit: 90
+    grader: 'PSA', status: 'below_listed', lowest: '4', limit: 90
   })
-
   expectedGrade('CGC', 'back', 90.001, '3', 100)
   expectedGrade('CGC', 'back', 100, '3', 100)
   expectedGrade('CGC', 'back', 50, 'Pristine 10', 50)
@@ -331,34 +326,13 @@ test('missing or invalid ratios cannot produce a grading estimate', () => {
 })
 
 test('all supplied grade thresholds remain represented, including duplicate limits', () => {
-  assert.deepEqual(
-    Object.values(GRADING_STANDARDS).map((rules) => rules.length),
-    [7, 10, 12]
-  )
-
-  assert.deepEqual(GRADING_STANDARDS.PSA.at(-1), {
-    grade: '4', front: 85, back: 90
-  })
-
-  assert.deepEqual(GRADING_STANDARDS.CGC.at(-1), {
-    grade: '3', front: 90, back: 100
-  })
-
-  assert.deepEqual(
-    GRADING_STANDARDS.BGS.find((rule) => rule.grade === '9'),
-    { grade: '9', front: 55, back: 70 }
-  )
-
-  assert.equal(
-    GRADING_STANDARDS.BGS.find((rule) => rule.grade === '5').back,
-    95
-  )
-
+  assert.deepEqual(Object.values(GRADING_STANDARDS).map((rules) => rules.length), [7, 10, 12])
+  assert.deepEqual(GRADING_STANDARDS.PSA.at(-1), { grade: '4', front: 85, back: 90 })
+  assert.deepEqual(GRADING_STANDARDS.CGC.at(-1), { grade: '3', front: 90, back: 100 })
+  assert.deepEqual(GRADING_STANDARDS.BGS.find((rule) => rule.grade === '9'), { grade: '9', front: 55, back: 70 })
+  assert.equal(GRADING_STANDARDS.BGS.find((rule) => rule.grade === '5').back, 95)
   for (const grade of ['4', '3', '2', '1']) {
-    assert.equal(
-      GRADING_STANDARDS.BGS.find((rule) => rule.grade === grade).back,
-      100
-    )
+    assert.equal(GRADING_STANDARDS.BGS.find((rule) => rule.grade === grade).back, 100)
   }
 })
 
@@ -466,4 +440,58 @@ test('inspection URLs track the active revision and never request missing images
   assert.equal(inspectionUrl(id, item, 'preview', 3), `/api/analyses/${id}/artifacts/edge_whitening/left_preview.png?revision=3`)
   assert.notEqual(inspectionUrl(id, item, 'preview', 2), inspectionUrl(id, item, 'preview', 3))
   assert.equal(inspectionUrl(id, { ...item, paths: { ...item.paths, mask: null } }, 'mask', 3), null)
+})
+
+
+// Hover magnifier
+import { lensSample, lensPosition, LENS_SIZE } from '../src/magnifierMath.ts'
+
+const lensBounds = { left: 100, top: 200, width: 300, height: 150 }
+
+test('magnifier maps a fitted image to native coordinates', () => {
+  const sample = lensSample(lensBounds, 600, 300, 250, 275)
+  assert.equal(sample.scale, 2)
+  assert.equal(sample.sx, 255)
+  assert.equal(sample.sy, 105)
+  assert.equal(sample.sw, 90)
+  assert.equal(sample.dw, LENS_SIZE)
+  assert.equal(sample.dx, 0)
+})
+
+test('magnifier uses at least three times the current display scale', () => {
+  const sample = lensSample({ left: 0, top: 0, width: 1200, height: 600 }, 600, 300, 600, 300)
+  assert.equal(sample.scale, 6)
+  assert.equal(sample.sx, 285)
+  assert.equal(sample.sw, 30)
+  assert.equal(sample.dw, LENS_SIZE)
+})
+
+test('magnifier clips source pixels at top left and preserves the pointed position', () => {
+  const sample = lensSample(lensBounds, 600, 300, 100, 200)
+  assert.equal(sample.sx, 0)
+  assert.equal(sample.sy, 0)
+  assert.equal(sample.dx, LENS_SIZE / 2)
+  assert.equal(sample.dy, LENS_SIZE / 2)
+  assert.equal(sample.dw, LENS_SIZE / 2)
+})
+
+test('magnifier handles a very thin edge crop', () => {
+  const sample = lensSample({ left: 0, top: 0, width: 20, height: 400 }, 40, 800, 10, 200)
+  assert.equal(sample.sx, 0)
+  assert.equal(sample.sw, 40)
+  assert.equal(sample.dx, 50)
+  assert.equal(sample.dw, 80)
+})
+
+test('magnifier rejects unloaded images and invalid pointer positions', () => {
+  assert.equal(lensSample(lensBounds, 0, 300, 250, 275), null)
+  assert.equal(lensSample(lensBounds, 600, 300, 99, 275), null)
+  assert.equal(lensSample(lensBounds, 600, 300, 250, NaN), null)
+})
+
+test('magnifier placement flips at viewport edges and stays on screen', () => {
+  assert.deepEqual(lensPosition(100, 100, 800, 600), { left: 116, top: 116 })
+  assert.deepEqual(lensPosition(790, 590, 800, 600), { left: 594, top: 394 })
+  assert.deepEqual(lensPosition(100, 100, 200, 200), { left: 8, top: 8 })
+  assert.equal(lensPosition(50, 50, 150, 150), null)
 })
