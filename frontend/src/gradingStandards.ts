@@ -54,6 +54,11 @@ export type GradeEstimate =
   | { grader: Grader; status: 'below_listed'; lowest: string; limit: number }
   | { grader: Grader; status: 'matched'; grades: readonly string[]; limit: number }
 
+type PairedGradeEstimate =
+  | { grader: Grader; status: 'unavailable' }
+  | { grader: Grader; status: 'below_listed'; lowest: string; limitingSide: CardSide | 'both' }
+  | { grader: Grader; status: 'matched'; grades: readonly string[]; limitingSide: CardSide | 'both' }
+
 const GRADERS: readonly Grader[] = ['PSA', 'CGC', 'BGS']
 const EPSILON = 1e-9
 
@@ -68,6 +73,16 @@ export function worstCentering(horizontal: Ratio | null, vertical: Ratio | null)
   return Math.max(...horizontal, ...vertical)
 }
 
+function gradeRank(rules: readonly CenteringRule[], side: CardSide, worst: number): number {
+  const index = rules.findIndex((rule) => worst <= rule[side] + EPSILON)
+  return index < 0 ? rules.length : index
+}
+
+function gradeNames(grader: Grader, grade: string): readonly string[] {
+  // Both of these BGS labels have identical centering requirements.
+  return grader === 'BGS' && grade === 'Black Label 10' ? ['Black Label 10', 'Pristine 10'] : [grade]
+}
+
 export function estimateCenteringGrades(
   side: CardSide,
   horizontal: Ratio | null,
@@ -79,15 +94,26 @@ export function estimateCenteringGrades(
       return { grader, status: 'unavailable' }
     }
     const rules = GRADING_STANDARDS[grader]
-    const best = rules.find((rule) => worst <= rule[side] + EPSILON)
+    const best = rules[gradeRank(rules, side, worst)]
     if (!best) {
       const lowest = rules[rules.length - 1]
       return { grader, status: 'below_listed', lowest: lowest.grade, limit: lowest[side] }
     }
-    // Identical 10-level BGS requirements cannot distinguish the two labels.
-    // Other identical side-specific limits still select the highest listed grade.
-    const grades = grader === 'BGS' && best.grade === 'Black Label 10'
-      ? ['Black Label 10', 'Pristine 10'] : [best.grade]
-    return { grader, status: 'matched', grades, limit: best[side] }
+    return { grader, status: 'matched', grades: gradeNames(grader, best.grade), limit: best[side] }
+  })
+}
+
+export function estimatePairedCenteringGrades(front: number | null, back: number | null): PairedGradeEstimate[] {
+  return GRADERS.map((grader): PairedGradeEstimate => {
+    if (front === null || back === null) return { grader, status: 'unavailable' }
+
+    const rules = GRADING_STANDARDS[grader]
+    const frontRank = gradeRank(rules, 'front', front)
+    const backRank = gradeRank(rules, 'back', back)
+    const best = rules[Math.max(frontRank, backRank)]
+    const limitingSide = frontRank === backRank ? 'both' : frontRank > backRank ? 'front' : 'back'
+    return best
+      ? { grader, status: 'matched', grades: gradeNames(grader, best.grade), limitingSide }
+      : { grader, status: 'below_listed', lowest: rules[rules.length - 1].grade, limitingSide }
   })
 }

@@ -51,13 +51,22 @@ export async function getBackendStatus(
 }
 
 export type CardSide = 'front' | 'back'
+export type AnalysisTarget = string | { id: string; side: CardSide }
 
-export interface AnalysisOptions {
-  side: CardSide
+export interface ConditionOptions {
   whitening: boolean
   edge_whitening: boolean
-  rotate_180: boolean
   corner_wear: boolean
+}
+
+export interface AnalysisOptions extends ConditionOptions {
+  side: CardSide
+  rotate_180: boolean
+}
+
+export interface PairedAnalysisOptions extends ConditionOptions {
+  rotate_front_180: boolean
+  rotate_back_180: boolean
 }
 
 export interface Measurement {
@@ -106,6 +115,12 @@ export interface AnalysisReport {
 export interface AnalysisResponse {
   analysis_id: string
   report: AnalysisReport
+}
+
+export interface PairedAnalysisResponse {
+  analysis_id: string
+  front: AnalysisReport
+  back: AnalysisReport
 }
 
 export const MAX_IMAGE_BYTES = 15 * 1024 * 1024
@@ -161,22 +176,20 @@ export function parseAnalysisResponse(value: unknown): AnalysisResponse {
   return value as unknown as AnalysisResponse
 }
 
-export async function createAnalysis(
-  image: File,
-  options: AnalysisOptions,
-  signal?: AbortSignal,
-  fetcher: typeof fetch = fetch,
-): Promise<AnalysisResponse> {
-  if (image.size === 0) throw new Error('Empty image')
-  if (image.size > MAX_IMAGE_BYTES) throw new Error('Image exceeds 15 MiB')
+function validateImage(image: File, prefix = '') {
+  if (image.size === 0) throw new Error(`${prefix}Empty image`)
+  if (image.size > MAX_IMAGE_BYTES) throw new Error(`${prefix}Image exceeds 15 MiB`)
+}
 
-  const form = new FormData()
-  form.append('image', image)
+async function uploadAnalysis(
+  url: string, form: FormData, options: AnalysisOptions | PairedAnalysisOptions,
+  signal: AbortSignal | undefined, fetcher: typeof fetch,
+): Promise<unknown> {
   for (const [key, value] of Object.entries(options)) {
     form.append(key, String(value))
   }
 
-  const response = await fetcher('/api/analyses', {
+  const response = await fetcher(url, {
     method: 'POST', body: form, signal, cache: 'no-store',
   })
   if (!response.ok) {
@@ -184,23 +197,59 @@ export async function createAnalysis(
     const detail = isRecord(body) && typeof body.detail === 'string' ? `: ${body.detail}` : ''
     throw new Error(`Analysis failed (HTTP ${response.status})${detail}`)
   }
-  return parseAnalysisResponse(await response.json())
+  return response.json()
 }
 
-export function artifactUrl(analysisId: string, path: string): string {
-  if (!UUID.test(analysisId) || !/^[a-z_]+(?:\/[a-z_]+)?\.png$/.test(path)) {
+export async function createAnalysis(
+  image: File, options: AnalysisOptions, signal?: AbortSignal, fetcher: typeof fetch = fetch,
+): Promise<AnalysisResponse> {
+  validateImage(image)
+  const form = new FormData()
+  form.append('image', image)
+  return parseAnalysisResponse(await uploadAnalysis('/api/analyses', form, options, signal, fetcher))
+}
+
+export async function createPairedAnalysis(
+  photos: Record<CardSide, File>, options: PairedAnalysisOptions,
+  signal?: AbortSignal, fetcher: typeof fetch = fetch,
+): Promise<PairedAnalysisResponse> {
+  validateImage(photos.front, 'Front photo: ')
+  validateImage(photos.back, 'Back photo: ')
+  const form = new FormData()
+  form.append('front', photos.front)
+  form.append('back', photos.back)
+
+  const data = await uploadAnalysis('/api/paired-analyses', form, options, signal, fetcher)
+  if (!isRecord(data) || typeof data.analysis_id !== 'string') throw new Error('Unexpected paired analysis response')
+  const front = parseAnalysisResponse({ analysis_id: data.analysis_id, report: data.front }).report
+  const back = parseAnalysisResponse({ analysis_id: data.analysis_id, report: data.back }).report
+  if (front.card_side !== 'front' || back.card_side !== 'back') throw new Error('Unexpected reports for card sides')
+  return { analysis_id: data.analysis_id, front, back }
+}
+
+function analysisUrl(id: string, side: CardSide | undefined, path: string, revision?: number): string {
+  const query = new URLSearchParams()
+  if (side) query.set('side', side)
+  if (revision !== undefined) query.set('revision', String(revision))
+  return `/api/analyses/${id}${path}${query.size ? `?${query}` : ''}`
+}
+
+export function artifactUrl(target: AnalysisTarget, path: string, revision?: number): string {
+  const { id, side } = typeof target === 'string' ? { id: target, side: undefined } : target
+  if (!UUID.test(id) || !/^[a-z_]+(?:\/[a-z_]+)?\.png$/.test(path)) {
     throw new Error('Invalid artifact path')
   }
-  return `/api/analyses/${analysisId}/artifacts/${path}`
+  return analysisUrl(id, side, `/artifacts/${path}`, revision)
 }
 
 
 async function changeAnalysis(
-  id: string, action: 'geometry' | 'centering' | 'reset',
+  target: AnalysisTarget, action: 'geometry' | 'centering' | 'reset',
   payload: object | undefined, signal?: AbortSignal, fetcher: typeof fetch = fetch,
 ): Promise<AnalysisResponse> {
+  const { id, side } = typeof target === 'string' ? { id: target, side: undefined } : target
   if (!UUID.test(id)) throw new Error('Invalid analysis ID')
-  const response = await fetcher(`/api/analyses/${id}/${action}`, {
+  const response = await fetcher(analysisUrl(id, side, `/${action}`), {
     method: action === 'reset' ? 'POST' : 'PATCH',
     ...(payload === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
     signal, cache: 'no-store',
@@ -212,17 +261,18 @@ async function changeAnalysis(
   }
   const result = parseAnalysisResponse(await response.json())
   if (result.analysis_id !== id) throw new Error('Unexpected analysis ID')
+  if (side && result.report.card_side !== side) throw new Error('Unexpected card side')
   return result
 }
 
-export function correctGeometry(id: string, corners: import('./borderMath.ts').Corners, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
-  return changeAnalysis(id, 'geometry', { preview_corners: corners }, signal, fetcher)
+export function correctGeometry(target: AnalysisTarget, corners: import('./borderMath.ts').Corners, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
+  return changeAnalysis(target, 'geometry', { preview_corners: corners }, signal, fetcher)
 }
 
-export function correctCentering(id: string, lines: import('./borderMath.ts').Lines, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
-  return changeAnalysis(id, 'centering', { preview_lines: lines }, signal, fetcher)
+export function correctCentering(target: AnalysisTarget, lines: import('./borderMath.ts').Lines, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
+  return changeAnalysis(target, 'centering', { preview_lines: lines }, signal, fetcher)
 }
 
-export function resetAnalysis(id: string, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
-  return changeAnalysis(id, 'reset', undefined, signal, fetcher)
+export function resetAnalysis(target: AnalysisTarget, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
+  return changeAnalysis(target, 'reset', undefined, signal, fetcher)
 }

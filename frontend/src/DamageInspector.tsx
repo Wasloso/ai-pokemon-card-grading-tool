@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import type { AnalysisResponse } from './api'
+import { useId, useState } from 'react'
+import type { AnalysisReport, AnalysisTarget } from './api'
 import { availableView, inspectRegion, inspectionUrl, REGION_LABELS, type DamageRegion, type DamageView } from './damageInspection'
 
 const VIEWS: { id: DamageView; label: string }[] = [
@@ -37,8 +37,9 @@ function CropImage({ url, alt }: { url: string; alt: string }) {
   </>
 }
 
-export default function DamageInspector({ result, revision, selected, onSelect, outerChanged, busy }: {
-  result: AnalysisResponse
+export default function DamageInspector({ target, report, revision, selected, onSelect, outerChanged, busy }: {
+  target: AnalysisTarget
+  report: AnalysisReport
   revision: number
   selected: DamageRegion
   onSelect: (region: DamageRegion) => void
@@ -46,15 +47,16 @@ export default function DamageInspector({ result, revision, selected, onSelect, 
   busy: boolean
 }) {
   const [preferred, setPreferred] = useState<DamageView>('original')
-  const inspection = inspectRegion(result.report, selected)
+  const titleId = useId()
+  const inspection = inspectRegion(report, selected)
   const view = availableView(inspection, preferred)
-  const url = view ? inspectionUrl(result.analysis_id, inspection, view, revision) : null
+  const url = view ? inspectionUrl(target, inspection, view, revision) : null
   const item = inspection.measurement
   const ai = inspection.ai
   const label = REGION_LABELS[selected]
 
-  return <section className="damage-inspector" aria-labelledby="damage-title" aria-busy={busy}>
-    <h3 id="damage-title">Damage inspection</h3>
+  return <section className="damage-inspector" aria-labelledby={titleId} aria-busy={busy}>
+    <h3 id={titleId}>Damage inspection</h3>
     <p className="footnote">Select a corner or edge to inspect the saved, native-resolution crop.</p>
     {(outerChanged || busy) && <p className="review-note">Showing saved condition results. Apply outer geometry changes to recalculate them.</p>}
     <div className="damage-layout">
@@ -75,7 +77,7 @@ export default function DamageInspector({ result, revision, selected, onSelect, 
           {inspection.kind === 'corner' && <><dt>AI prediction</dt><dd>{ai?.prediction ?? '—'}</dd><dt>AI P(worn)</dt><dd>{percent(ai?.worn_probability)}</dd></>}
         </dl>
         {inspection.reason && <p className="footnote">Reason: {inspection.reason.replaceAll('_', ' ')}</p>}
-        {(item?.provisional || ai?.provisional || result.report.geometry_status !== 'supported') && <p className="review-note">Results require verification.</p>}
+        {(item?.provisional || ai?.provisional || report.geometry_status !== 'supported') && <p className="review-note">Results require verification.</p>}
       </div>
       <div className="damage-viewer">
         <div className="damage-tabs" role="group" aria-label="Crop view">
