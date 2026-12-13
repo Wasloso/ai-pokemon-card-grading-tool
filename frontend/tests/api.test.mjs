@@ -522,3 +522,61 @@ test('invalid or hidden viewport dimensions do not produce invalid scroll positi
   assert.equal(zoomScrollOffset(NaN, 600, 600, 1200, 600), 0)
   assert.equal(zoomScrollOffset(0, 600, 600, 1200, -1), 0)
 })
+
+import { listSessions, openSession, deleteSession, sessionReportJson } from '../src/api.ts'
+
+const savedSingle = { analysis_id: id, kind: 'single', sides: ['back'], updated_at: '2026-12-13T19:00:00Z' }
+const savedPaired = { ...savedSingle, kind: 'paired', sides: ['front', 'back'] }
+const pairedReport = { analysis_id: id, front: { ...result.report, card_side: 'front' }, back: result.report }
+
+test('loads the saved session list without caching', async () => {
+  const controller = new AbortController()
+  const expected = { sessions: [savedSingle], skipped: 2 }
+  assert.deepEqual(await listSessions(controller.signal, async (path, init) => {
+    assert.equal(path, '/api/analyses')
+    assert.equal(init.signal, controller.signal)
+    assert.equal(init.cache, 'no-store')
+    return Response.json(expected)
+  }), expected)
+})
+
+test('rejects malformed or duplicate session summaries', async () => {
+  for (const sessions of [[{ ...savedSingle, analysis_id: '../bad' }], [{ ...savedSingle, updated_at: 'invalid' }], [savedSingle, savedSingle], [{ ...savedPaired, sides: ['back'] }]]) {
+    await assert.rejects(listSessions(undefined, async () => Response.json({ sessions, skipped: 0 })), /Unexpected session list/)
+  }
+})
+
+test('reopens the correct single and paired endpoints', async () => {
+  for (const [session, expected, route] of [[savedSingle, result, 'analyses'], [savedPaired, pairedReport, 'paired-analyses']]) {
+    assert.deepEqual(await openSession(session, undefined, async (path, init) => {
+      assert.equal(path, `/api/${route}/${id}`)
+      assert.equal(init.cache, 'no-store')
+      return Response.json(expected)
+    }), expected)
+  }
+})
+
+test('opening rejects mismatched IDs or sides and unsafe paths', async () => {
+  await assert.rejects(openSession(savedSingle, undefined, async () => Response.json({ ...result, analysis_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' })), /Unexpected saved analysis/)
+  await assert.rejects(openSession(savedPaired, undefined, async () => Response.json({ ...pairedReport, front: pairedReport.back })), /Unexpected reports for card sides/)
+  await assert.rejects(openSession({ ...savedSingle, analysis_id: '../other' }, undefined, () => assert.fail('Unexpected request')), /Invalid session/)
+})
+
+test('delete requires 204 and uses the same session endpoint for both kinds', async () => {
+  const controller = new AbortController()
+  await deleteSession(id, controller.signal, async (path, init) => {
+    assert.equal(path, `/api/analyses/${id}`)
+    assert.equal(init.method, 'DELETE')
+    assert.equal(init.signal, controller.signal)
+    return new Response(null, { status: 204 })
+  })
+  await assert.rejects(deleteSession(id, undefined, async () => new Response(null, { status: 404 })), /HTTP 404/)
+  await assert.rejects(deleteSession('../bad', undefined, () => assert.fail('Unexpected request')), /Invalid analysis ID/)
+})
+
+test('JSON export preserves complete saved reports including extra fields', () => {
+  const saved = structuredClone(pairedReport)
+  saved.front.extra = { value: 42 }
+  assert.deepEqual(JSON.parse(sessionReportJson(saved)), saved)
+  assert.deepEqual(JSON.parse(sessionReportJson(result)), result)
+})

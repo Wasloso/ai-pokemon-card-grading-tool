@@ -5,6 +5,7 @@ import os
 import shutil
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 CardSide = Literal["front", "back"]
+
 
 # Server-side configuration, independent of incoming requests
 @dataclass(frozen=True)
@@ -80,6 +82,18 @@ class PairedAnalysisResponse(BaseModel):
     analysis_id: str
     front: dict[str, Any]
     back: dict[str, Any]
+
+
+class SessionSummary(BaseModel):
+    analysis_id: str
+    kind: Literal["single", "paired"]
+    sides: list[CardSide]
+    updated_at: datetime
+
+
+class SessionListResponse(BaseModel):
+    sessions: list[SessionSummary]
+    skipped: int
 
 
 class GeometryCorrection(BaseModel):
@@ -208,18 +222,26 @@ def _create_paired_analysis(
         with TemporaryDirectory(prefix=".pair-", dir=directory.parent) as staged:
             staging = Path(staged)
             photos: tuple[tuple[CardSide, UploadFile, bool], ...] = (
-                ("front", front, rotate_front_180), ("back", back, rotate_back_180)
+                ("front", front, rotate_front_180),
+                ("back", back, rotate_back_180),
             )
             for side, image, rotate_180 in photos:
                 try:
                     result = _create_analysis(
-                        staging / side, analysis_id, image, side=side,
-                        whitening=whitening, edge_whitening=edge_whitening,
-                        rotate_180=rotate_180, corner_wear=corner_wear, predictor=predictor,
+                        staging / side,
+                        analysis_id,
+                        image,
+                        side=side,
+                        whitening=whitening,
+                        edge_whitening=edge_whitening,
+                        rotate_180=rotate_180,
+                        corner_wear=corner_wear,
+                        predictor=predictor,
                     )
                 except HTTPException as exc:
                     raise HTTPException(
-                        status_code=exc.status_code, detail=f"{side.capitalize()} photo: {exc.detail}"
+                        status_code=exc.status_code,
+                        detail=f"{side.capitalize()} photo: {exc.detail}",
                     ) from exc
                 reports[side] = result.report
 
@@ -264,6 +286,7 @@ _ARTIFACT_PATHS = frozenset(
 def _not_found() -> HTTPException:
     return HTTPException(status_code=404, detail="Analysis or artifact not found")
 
+
 def _stored_file(path: Path) -> Path:
     try:
         resolved = path.resolve(strict=True)
@@ -272,6 +295,7 @@ def _stored_file(path: Path) -> Path:
     except (OSError, RuntimeError, ValueError) as exc:
         raise _not_found() from exc
     return resolved
+
 
 def _read_stored_json(path: Path) -> dict[str, Any]:
     path = _stored_file(path)
@@ -282,7 +306,10 @@ def _read_stored_json(path: Path) -> dict[str, Any]:
         return value
     except (OSError, ValueError) as exc:
         logger.exception("Could not read stored analysis metadata")
-        raise HTTPException(status_code=500, detail="Stored analysis is invalid") from exc
+        raise HTTPException(
+            status_code=500, detail="Stored analysis is invalid"
+        ) from exc
+
 
 def _analysis_directory(
     settings: WebSettings, analysis_id: str, side: CardSide | None = None
@@ -297,7 +324,9 @@ def _analysis_directory(
     return directory / side if side is not None else directory
 
 
-def _load_snapshot(settings: WebSettings, analysis_id: str, side: CardSide | None = None):
+def _load_snapshot(
+    settings: WebSettings, analysis_id: str, side: CardSide | None = None
+):
     directory = _analysis_directory(settings, analysis_id, side)
     session = _read_stored_json(directory / "session.json")
     if session.get("analysis_id") != analysis_id:
@@ -311,7 +340,9 @@ def _load_snapshot(settings: WebSettings, analysis_id: str, side: CardSide | Non
             if not isinstance(revision, str) or str(UUID(revision)) != revision:
                 raise ValueError("Invalid revision")
         except ValueError as exc:
-            raise HTTPException(status_code=500, detail="Stored analysis is invalid") from exc
+            raise HTTPException(
+                status_code=500, detail="Stored analysis is invalid"
+            ) from exc
         results = directory / "revisions" / revision / "results"
 
     report = _read_stored_json(results / "report.json")
@@ -336,12 +367,16 @@ def _verified_source(directory: Path, session: dict[str, Any]) -> Path:
     source = _stored_file(directory / name)
     with source.open("rb") as file:
         data = file.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES or hashlib.sha256(data).hexdigest() != session.get("source_sha256"):
+    if len(data) > MAX_BYTES or hashlib.sha256(data).hexdigest() != session.get(
+        "source_sha256"
+    ):
         raise HTTPException(status_code=409, detail="Source image has changed")
     return source
 
 
-def _activate_revision(directory: Path, session: dict[str, Any], revision: str | None) -> None:
+def _activate_revision(
+    directory: Path, session: dict[str, Any], revision: str | None
+) -> None:
     updated = dict(session)
     if revision is None:
         updated.pop("active_revision", None)
@@ -399,14 +434,21 @@ def _correct_analysis(
                 not isinstance(options, dict)
                 or options.get("side") not in ("front", "back")
                 or options["side"] != report.get("card_side")
-                or any(type(options.get(key)) is not bool for key in ("whitening", "edge_whitening", "rotate_180"))
+                or any(
+                    type(options.get(key)) is not bool
+                    for key in ("whitening", "edge_whitening", "rotate_180")
+                )
                 or options["rotate_180"] != report.get("rotation_180")
             ):
-                raise HTTPException(status_code=500, detail="Stored analysis is invalid")
+                raise HTTPException(
+                    status_code=500, detail="Stored analysis is invalid"
+                )
 
             wear_enabled = options.get("corner_wear", False)
             if type(wear_enabled) is not bool:
-                raise HTTPException(status_code=500, detail="Stored analysis is invalid")
+                raise HTTPException(
+                    status_code=500, detail="Stored analysis is invalid"
+                )
             wear_options = _wear_options(wear_enabled, predictor)
 
             revision = _new_revision(directory)
@@ -441,21 +483,33 @@ def _correct_analysis(
             )
 
             preview = load_image(_stored_file(preview_path))
-            
+
             if rectified.shape != (CARD_HEIGHT, CARD_WIDTH, 3):
-                raise HTTPException(status_code=500, detail="Stored analysis is invalid")
-            if preview.shape != (CARD_HEIGHT + 2 * padding, CARD_WIDTH + 2 * padding, 3):
-                raise HTTPException(status_code=500, detail="Stored analysis is invalid")
+                raise HTTPException(
+                    status_code=500, detail="Stored analysis is invalid"
+                )
+            if preview.shape != (
+                CARD_HEIGHT + 2 * padding,
+                CARD_WIDTH + 2 * padding,
+                3,
+            ):
+                raise HTTPException(
+                    status_code=500, detail="Stored analysis is invalid"
+                )
 
             revision = _new_revision(directory)
             output = revision / "results"
             _copy_artifacts(results, output)
-            Image.fromarray(draw_centering(rectified, centering)).save(output / "centering.png")
+            Image.fromarray(draw_centering(rectified, centering)).save(
+                output / "centering.png"
+            )
             Image.fromarray(draw_centering(preview, centering, padding=padding)).save(
                 output / "centering_preview.png"
             )
             updated = dict(report, centering=centering)
-            (output / "report.json").write_text(json.dumps(updated, indent=2), encoding="utf-8")
+            (output / "report.json").write_text(
+                json.dumps(updated, indent=2), encoding="utf-8"
+            )
 
         response = AnalysisResponse(analysis_id=analysis_id, report=updated)
         _activate_revision(directory, session, revision.name)
@@ -491,8 +545,68 @@ def _reset_analysis(
     return response
 
 
+def _session_summary(settings: WebSettings, analysis_id: str) -> SessionSummary:
+    directory = _analysis_directory(settings, analysis_id)
+    try:
+        if directory.resolve(strict=True) != directory or not directory.is_dir():
+            raise _not_found()
+    except (OSError, RuntimeError) as exc:
+        raise _not_found() from exc
+
+    # Legacy single-side sessions have metadata at the root; paired sessions
+    # store independent snapshots under front/ and back/.
+    if (directory / "session.json").exists():
+        _, _, _, report = _load_snapshot(settings, analysis_id)
+        side = report.get("card_side")
+        if side not in ("front", "back"):
+            raise HTTPException(status_code=500, detail="Stored analysis is invalid")
+        return SessionSummary(
+            analysis_id=analysis_id,
+            kind="single",
+            sides=[side],
+            updated_at=datetime.fromtimestamp(
+                _stored_file(directory / "session.json").stat().st_mtime, timezone.utc
+            ),
+        )
+
+    sides: tuple[CardSide, CardSide] = ("front", "back")
+    timestamps = []
+    for side in sides:
+        side_directory, _, _, _ = _load_snapshot(settings, analysis_id, side)
+        timestamps.append(_stored_file(side_directory / "session.json").stat().st_mtime)
+    return SessionSummary(
+        analysis_id=analysis_id,
+        kind="paired",
+        sides=list(sides),
+        updated_at=datetime.fromtimestamp(max(timestamps), timezone.utc),
+    )
+
+
+def _list_sessions(settings: WebSettings) -> SessionListResponse:
+    root = settings.analysis_root.resolve()
+    if not root.exists():
+        return SessionListResponse(sessions=[], skipped=0)
+
+    sessions = []
+    skipped = 0
+    for directory in root.iterdir():
+        try:
+            if str(UUID(directory.name)) != directory.name:
+                continue
+        except ValueError:
+            continue  # Ignore temporary staging directories and unrelated files.
+        try:
+            sessions.append(_session_summary(settings, directory.name))
+        except (HTTPException, OSError, ValueError, RuntimeError):
+            skipped += 1
+    sessions.sort(key=lambda item: (item.updated_at, item.analysis_id), reverse=True)
+    return SessionListResponse(sessions=sessions, skipped=skipped)
+
+
 def _delete_analysis(settings: WebSettings, analysis_id: str) -> None:
-    directory, _, _, _ = _load_snapshot(settings, analysis_id)
+    # Validate the entire session before deleting its root, including both sides.
+    _session_summary(settings, analysis_id)
+    directory = _analysis_directory(settings, analysis_id)
     try:
         shutil.rmtree(directory)
     except OSError as exc:
@@ -572,17 +686,32 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     ) -> PairedAnalysisResponse:
         with correction_lock:
             return _create_paired_analysis(
-                settings, front, back, whitening=whitening, edge_whitening=edge_whitening,
-                rotate_front_180=rotate_front_180, rotate_back_180=rotate_back_180,
-                corner_wear=corner_wear, predictor=app.state.wear_predictor,
+                settings,
+                front,
+                back,
+                whitening=whitening,
+                edge_whitening=edge_whitening,
+                rotate_front_180=rotate_front_180,
+                rotate_back_180=rotate_back_180,
+                corner_wear=corner_wear,
+                predictor=app.state.wear_predictor,
             )
+
+    @app.get("/api/analyses", response_model=SessionListResponse, tags=["analyses"])
+    def list_analyses(response: Response) -> SessionListResponse:
+        with correction_lock:
+            result = _list_sessions(settings)
+        response.headers["Cache-Control"] = "no-store"
+        return result
 
     @app.get(
         "/api/paired-analyses/{analysis_id}",
         response_model=PairedAnalysisResponse,
         tags=["analyses"],
     )
-    def get_paired_analysis(analysis_id: str, response: Response) -> PairedAnalysisResponse:
+    def get_paired_analysis(
+        analysis_id: str, response: Response
+    ) -> PairedAnalysisResponse:
         with correction_lock:
             _, front = _load_analysis(settings, analysis_id, "front")
             _, back = _load_analysis(settings, analysis_id, "back")
@@ -594,7 +723,9 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         response_model=AnalysisResponse,
         tags=["analyses"],
     )
-    def get_analysis(analysis_id: str, response: Response, side: CardSide | None = None) -> AnalysisResponse:
+    def get_analysis(
+        analysis_id: str, response: Response, side: CardSide | None = None
+    ) -> AnalysisResponse:
         with correction_lock:
             _, report = _load_analysis(settings, analysis_id, side)
         response.headers["Cache-Control"] = "no-store"
@@ -606,7 +737,9 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         responses={200: {"content": {"image/png": {}}}},
         tags=["analyses"],
     )
-    def get_artifact(analysis_id: str, artifact_path: str, side: CardSide | None = None) -> Response:
+    def get_artifact(
+        analysis_id: str, artifact_path: str, side: CardSide | None = None
+    ) -> Response:
         if artifact_path not in _ARTIFACT_PATHS:
             raise _not_found()
         with correction_lock:
@@ -629,11 +762,18 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         tags=["analyses"],
     )
     def correct_geometry(
-        analysis_id: str, correction: GeometryCorrection, response: Response, side: CardSide | None = None
+        analysis_id: str,
+        correction: GeometryCorrection,
+        response: Response,
+        side: CardSide | None = None,
     ) -> AnalysisResponse:
         with correction_lock:
             result = _correct_analysis(
-                settings, analysis_id, correction, side=side, predictor=app.state.wear_predictor
+                settings,
+                analysis_id,
+                correction,
+                side=side,
+                predictor=app.state.wear_predictor,
             )
         response.headers["Cache-Control"] = "no-store"
         return result
@@ -644,7 +784,10 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         tags=["analyses"],
     )
     def correct_centering(
-        analysis_id: str, correction: CenteringCorrection, response: Response, side: CardSide | None = None
+        analysis_id: str,
+        correction: CenteringCorrection,
+        response: Response,
+        side: CardSide | None = None,
     ) -> AnalysisResponse:
         with correction_lock:
             result = _correct_analysis(settings, analysis_id, correction, side=side)
@@ -656,7 +799,9 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         response_model=AnalysisResponse,
         tags=["analyses"],
     )
-    def reset_analysis(analysis_id: str, response: Response, side: CardSide | None = None) -> AnalysisResponse:
+    def reset_analysis(
+        analysis_id: str, response: Response, side: CardSide | None = None
+    ) -> AnalysisResponse:
         with correction_lock:
             result = _reset_analysis(settings, analysis_id, side)
         response.headers["Cache-Control"] = "no-store"

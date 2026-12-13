@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { createAnalysis, createPairedAnalysis, MAX_IMAGE_BYTES, type AnalysisResponse, type CardSide,
-  type ConditionOptions, type PairedAnalysisResponse } from './api'
+import { createAnalysis, createPairedAnalysis, openSession, deleteSession, MAX_IMAGE_BYTES, type AnalysisResponse, type CardSide,
+  type ConditionOptions, type PairedAnalysisResponse, type SessionSummary } from './api'
 import AnalysisResults from './AnalysisResults'
 import PairedAnalysisResults from './PairedAnalysisResults'
+import SessionHistory from './SessionHistory'
 
 interface Props {
   ready: boolean
@@ -62,6 +63,10 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
   const [result, setResult] = useState<AnalysisResponse | PairedAnalysisResponse | null>(null)
   const [busy, setBusy] = useState(false)
   const [correctionBusy, setCorrectionBusy] = useState(false)
+  const [sessionBusy, setSessionBusy] = useState(false)
+  const [historyVersion, setHistoryVersion] = useState(0)
+  const [resultEpoch, setResultEpoch] = useState(0)
+  const [sessionError, setSessionError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const request = useRef<AbortController | null>(null)
   const canAnalyze = paired ? Boolean(photos.front.file && photos.back.file) : Boolean(photos.single.file)
@@ -95,6 +100,7 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
   }
 
   function updateResult(updated: AnalysisResponse) {
+    setHistoryVersion((value) => value + 1)
     setResult((previous) => {
       if (!previous || previous.analysis_id !== updated.analysis_id) return previous
       return 'report' in previous ? updated : { ...previous, [updated.report.card_side]: updated.report }
@@ -103,7 +109,7 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
 
   async function analyze(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!canAnalyze || !ready || correctionBusy || request.current) return
+    if (!canAnalyze || !ready || correctionBusy || sessionBusy || request.current) return
     const controller = new AbortController()
     request.current = controller
     setBusy(true)
@@ -115,10 +121,16 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
         const response = await createPairedAnalysis({ front: front.file, back: back.file }, {
           ...condition, rotate_front_180: front.rotate, rotate_back_180: back.rotate,
         }, controller.signal)
-        if (!controller.signal.aborted) setResult(response)
+        if (!controller.signal.aborted) {
+          setResult(response)
+          setHistoryVersion((value) => value + 1)
+        }
       } else if (!paired && single.file) {
         const response = await createAnalysis(single.file, { ...condition, side, rotate_180: single.rotate }, controller.signal)
-        if (!controller.signal.aborted) setResult(response)
+        if (!controller.signal.aborted) {
+          setResult(response)
+          setHistoryVersion((value) => value + 1)
+        }
       }
     } catch (error: unknown) {
       if (!controller.signal.aborted) {
@@ -130,13 +142,47 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
     }
   }
 
+  async function manageSession(session: SessionSummary, action: 'open' | 'delete') {
+    if (!ready || busy || correctionBusy || sessionBusy || request.current) return
+    if (action === 'delete' && !window.confirm(`Permanently delete analysis ${session.analysis_id}, including all photos and revisions?`)) return
+    if (action === 'open' && result && !window.confirm('Open saved analysis? Any unsaved border edits in the current view will be discarded.')) return
+    const controller = new AbortController()
+    request.current = controller
+    setSessionBusy(true)
+    setSessionError(null)
+    try {
+      if (action === 'open') {
+        const saved = await openSession(session, controller.signal)
+        if (!controller.signal.aborted) {
+          setResult(saved)
+          setResultEpoch((value) => value + 1)
+          setError(null)
+        }
+      } else {
+        await deleteSession(session.analysis_id, controller.signal)
+        if (!controller.signal.aborted) {
+          setResult((previous) => previous?.analysis_id === session.analysis_id ? null : previous)
+          setHistoryVersion((value) => value + 1)
+        }
+      }
+    } catch (failure: unknown) {
+      if (!controller.signal.aborted) {
+        setSessionError(failure instanceof Error ? failure.message : 'Session operation failed.')
+        setHistoryVersion((value) => value + 1)
+      }
+    } finally {
+      request.current = null
+      if (!controller.signal.aborted) setSessionBusy(false)
+    }
+  }
+
   return (
     <>
       <section className="panel" aria-labelledby="analysis-title">
         <h2 id="analysis-title">Card analysis</h2>
         <p>JPEG or PNG, up to 15 MiB per photo.</p>
         <form onSubmit={analyze} aria-busy={busy}>
-          <fieldset className="analysis-form" disabled={busy || correctionBusy}>
+          <fieldset className="analysis-form" disabled={busy || correctionBusy || sessionBusy}>
             <label className="field analysis-mode">
               <span>Photos to analyze</span>
               <select value={paired ? 'paired' : 'single'} onChange={(event) => {
@@ -190,9 +236,13 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
         {!ready && !busy && <p className="footnote">Connect to the backend before analyzing.</p>}
         {error && <p role="alert" className="error">{error}</p>}
       </section>
+      <SessionHistory ready={ready} disabled={busy || correctionBusy || sessionBusy} refreshVersion={historyVersion}
+        result={result} onOpen={(session) => void manageSession(session, 'open')} onDelete={(session) => void manageSession(session, 'delete')} />
+      {sessionBusy && <p role="status" className="footnote">Updating saved analyses…</p>}
+      {sessionError && <p role="alert" className="error">{sessionError}</p>}
       {result && ('report' in result
-        ? <AnalysisResults key={result.analysis_id} result={result} ready={ready} onResult={updateResult} onBusyChange={setCorrectionBusy} />
-        : <PairedAnalysisResults key={result.analysis_id} result={result} ready={ready} busy={correctionBusy}
+        ? <AnalysisResults key={`${result.analysis_id}:${resultEpoch}`} result={result} ready={ready && !sessionBusy} onResult={updateResult} onBusyChange={setCorrectionBusy} />
+        : <PairedAnalysisResults key={`${result.analysis_id}:${resultEpoch}`} result={result} ready={ready && !sessionBusy} busy={correctionBusy}
           onResult={updateResult} onBusyChange={setCorrectionBusy} />)}
     </>
   )

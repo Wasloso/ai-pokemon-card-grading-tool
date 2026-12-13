@@ -276,3 +276,63 @@ export function correctCentering(target: AnalysisTarget, lines: import('./border
 export function resetAnalysis(target: AnalysisTarget, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
   return changeAnalysis(target, 'reset', undefined, signal, fetcher)
 }
+
+export type SavedAnalysis = AnalysisResponse | PairedAnalysisResponse
+
+export interface SessionSummary {
+  analysis_id: string
+  kind: 'single' | 'paired'
+  sides: CardSide[]
+  updated_at: string
+}
+
+export interface SessionListResponse {
+  sessions: SessionSummary[]
+  skipped: number
+}
+
+function isSessionSummary(value: unknown): value is SessionSummary {
+  return isRecord(value) && typeof value.analysis_id === 'string' && UUID.test(value.analysis_id) &&
+    typeof value.updated_at === 'string' && Number.isFinite(Date.parse(value.updated_at)) &&
+    Array.isArray(value.sides) && (
+      (value.kind === 'single' && value.sides.length === 1 && (value.sides[0] === 'front' || value.sides[0] === 'back')) ||
+      (value.kind === 'paired' && value.sides.length === 2 && value.sides[0] === 'front' && value.sides[1] === 'back')
+    )
+}
+
+export async function listSessions(signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<SessionListResponse> {
+  const data = await getJson('/api/analyses', signal, fetcher)
+  if (!isRecord(data) || !Array.isArray(data.sessions) || !data.sessions.every(isSessionSummary) ||
+    !isNumber(data.skipped, 0, Number.MAX_SAFE_INTEGER) || !Number.isInteger(data.skipped) ||
+    new Set(data.sessions.map((session) => session.analysis_id)).size !== data.sessions.length) {
+    throw new Error('Unexpected session list')
+  }
+  return { sessions: data.sessions, skipped: data.skipped }
+}
+
+export async function openSession(session: SessionSummary, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<SavedAnalysis> {
+  if (!isSessionSummary(session)) throw new Error('Invalid session')
+  const id = session.analysis_id
+  const data = await getJson(`/api/${session.kind === 'paired' ? 'paired-analyses' : 'analyses'}/${id}`, signal, fetcher)
+  if (session.kind === 'single') {
+    const result = parseAnalysisResponse(data)
+    if (result.analysis_id !== id || result.report.card_side !== session.sides[0]) throw new Error('Unexpected saved analysis')
+    return result
+  }
+  if (!isRecord(data) || data.analysis_id !== id) throw new Error('Unexpected paired analysis response')
+  const front = parseAnalysisResponse({ analysis_id: id, report: data.front }).report
+  const back = parseAnalysisResponse({ analysis_id: id, report: data.back }).report
+  if (front.card_side !== 'front' || back.card_side !== 'back') throw new Error('Unexpected reports for card sides')
+  return { analysis_id: id, front, back }
+}
+
+export async function deleteSession(id: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<void> {
+  if (!UUID.test(id)) throw new Error('Invalid analysis ID')
+  const response = await fetcher(`/api/analyses/${id}`, { method: 'DELETE', signal, cache: 'no-store' })
+  if (response.status !== 204) throw new Error(`Deletion failed (HTTP ${response.status})`)
+}
+
+// Export the saved report, including fields not displayed in the UI.
+export function sessionReportJson(result: SavedAnalysis): string {
+  return JSON.stringify(result, null, 2) + '\n'
+}
