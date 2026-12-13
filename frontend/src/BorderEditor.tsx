@@ -1,7 +1,8 @@
-import { useRef, useState, type PointerEvent, type KeyboardEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type PointerEvent, type KeyboardEvent } from 'react'
 import { artifactUrl, type AnalysisTarget } from './api'
 import { moveCorner, moveDraftLine, moveOuterEdge, previewSize,
   type Corners, type Lines, type Point } from './borderMath'
+import { EDITOR_ZOOMS, zoomScrollOffset, type EditorZoom } from './editorZoom'
 
 type Guide = 'corner' | 'edge' | 'inner'
 interface Props {
@@ -20,9 +21,45 @@ interface Props {
 export default function BorderEditor({ target, padding: p, revision, corners, lines, busy, disabled, estimated, onCorners, onLines }: Props) {
   const { width, height } = previewSize(p)
   const [imageState, setImageState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [zoom, setZoom] = useState<EditorZoom>(1)
+  const [panning, setPanning] = useState(false)
+  const viewport = useRef<HTMLDivElement>(null)
+  const stage = useRef<HTMLDivElement>(null)
   const svg = useRef<SVGSVGElement>(null)
+  const pan = useRef<{ pointer: number; x: number; y: number; left: number; top: number } | null>(null)
+  const anchor = useRef<{ left: number; top: number; width: number; height: number; viewportWidth: number; viewportHeight: number } | null>(null)
   const drag = useRef<{ kind: Guide; index: number; pointer: number; start: Point; corners: Corners; lines: Lines } | null>(null)
   const locked = busy || disabled || imageState !== 'ready'
+
+  function changeZoom(next: EditorZoom) {
+    const area = viewport.current, image = stage.current
+    if (busy || drag.current || pan.current || next === zoom || !area || !image) return
+    anchor.current = { left: area.scrollLeft, top: area.scrollTop, width: image.offsetWidth,
+      height: image.offsetHeight, viewportWidth: area.clientWidth, viewportHeight: area.clientHeight }
+    setZoom(next)
+  }
+
+  useLayoutEffect(() => {
+    const previous = anchor.current, area = viewport.current, image = stage.current
+    anchor.current = null
+    if (!previous || !area || !image) return
+    area.scrollLeft = zoom === 1 ? 0 : zoomScrollOffset(previous.left, previous.width,
+      previous.viewportWidth, image.offsetWidth, area.clientWidth)
+    area.scrollTop = zoom === 1 ? 0 : zoomScrollOffset(previous.top, previous.height,
+      previous.viewportHeight, image.offsetHeight, area.clientHeight)
+  }, [zoom])
+
+  function startPan(event: PointerEvent<SVGSVGElement>) {
+    const area = viewport.current
+    // Only the empty SVG background starts panning; handles keep their own drag behaviour.
+    if (zoom === 1 || busy || imageState !== 'ready' || event.target !== event.currentTarget ||
+      event.button !== 0 || drag.current || pan.current || !area) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    pan.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY,
+      left: area.scrollLeft, top: area.scrollTop }
+    setPanning(true)
+  }
 
   function position(event: PointerEvent<SVGElement>): Point | null {
     const matrix = svg.current?.getScreenCTM()
@@ -32,7 +69,7 @@ export default function BorderEditor({ target, padding: p, revision, corners, li
   }
 
   function start(event: PointerEvent<SVGElement>, kind: Guide, index: number) {
-    if (locked || drag.current || event.button !== 0 || !svg.current) return
+    if (locked || drag.current || pan.current || event.button !== 0 || !svg.current) return
     const point = position(event)
     if (!point) return
     event.preventDefault()
@@ -41,6 +78,13 @@ export default function BorderEditor({ target, padding: p, revision, corners, li
   }
 
   function move(event: PointerEvent<SVGSVGElement>) {
+    const moving = pan.current
+    const area = viewport.current
+    if (moving && moving.pointer === event.pointerId && area) {
+      area.scrollLeft = moving.left - (event.clientX - moving.x)
+      area.scrollTop = moving.top - (event.clientY - moving.y)
+      return
+    }
     const current = drag.current
     if (locked || !current || current.pointer !== event.pointerId) return
     const point = position(event)
@@ -58,13 +102,17 @@ export default function BorderEditor({ target, padding: p, revision, corners, li
   }
 
   function stop(event: PointerEvent<SVGSVGElement>) {
-    if (drag.current?.pointer !== event.pointerId) return
-    drag.current = null
+    if (pan.current?.pointer === event.pointerId) {
+      pan.current = null
+      setPanning(false)
+    } else if (drag.current?.pointer === event.pointerId) {
+      drag.current = null
+    } else return
     if (svg.current?.hasPointerCapture(event.pointerId)) svg.current.releasePointerCapture(event.pointerId)
   }
 
   function keyMove(event: KeyboardEvent<SVGElement>, kind: Guide, index: number) {
-    if (locked) return
+    if (locked || drag.current || pan.current) return
     const step = event.shiftKey ? 5 : 1
     const delta: Record<string, Point> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }
     const d = delta[event.key]
@@ -86,33 +134,41 @@ export default function BorderEditor({ target, padding: p, revision, corners, li
       <div className="guide-legend"><span className="legend-outer">Outer borders</span><span className="legend-inner">Inner borders</span></div>
       <p className="footnote">Drag either border directly. Use Tab and arrow keys for fine adjustment (Shift: 5 px).</p>
       {estimated && <p className="review-note">Some automatic inner lines are unavailable. Starting positions are estimates; verify all four before saving an inner correction.</p>}
-      <div className="editor-stage" style={{ aspectRatio: `${width} / ${height}` }}>
-        <img src={artifactUrl(target, 'rectified_clean_preview.png', revision)}
-          alt="Unmarked rectified card and surrounding pixels" onLoad={() => setImageState('ready')} onError={() => setImageState('error')} draggable={false} />
-        <svg ref={svg} viewBox={`0 0 ${width} ${height}`} aria-label="Editable card borders"
-          onPointerMove={move} onPointerUp={stop} onPointerCancel={stop} onLostPointerCapture={stop}>
-          {imageState === 'ready' && <>
-            <polygon points={points} className="outer-guide-shadow" />
-            <polygon points={points} className="outer-guide" />
-            {corners.map(([x1, y1], i) => {
-              const [x2, y2] = corners[(i + 1) % 4]
-              return <line key={i} x1={x1} y1={y1} x2={x2} y2={y2}
-                className={`line-hit ${i % 2 === 0 ? 'horizontal-hit' : 'vertical-hit'}`}
-                tabIndex={locked ? -1 : 0} role="button" aria-label={`${['Top', 'Right', 'Bottom', 'Left'][i]} outer edge. Adjust with arrow keys.`}
-                onPointerDown={(event) => start(event, 'edge', i)} onKeyDown={(event) => keyMove(event, 'edge', i)} />
-            })}
-            {guides.map(([x1, y1, x2, y2], i) => <g key={i}>
-              <line x1={x1} y1={y1} x2={x2} y2={y2} className="inner-guide-shadow" />
-              <line x1={x1} y1={y1} x2={x2} y2={y2} className="inner-guide" />
-              <line x1={x1} y1={y1} x2={x2} y2={y2} className={`line-hit ${i < 2 ? 'vertical-hit' : 'horizontal-hit'}`} onPointerDown={(event) => start(event, 'inner', i)} />
-              <circle cx={(x1 + x2) / 2} cy={(y1 + y2) / 2} r={8} className="inner-handle" tabIndex={locked ? -1 : 0} role="button" aria-label={`${['Left', 'Right', 'Top', 'Bottom'][i]} inner line. Adjust with arrow keys.`}
-                onPointerDown={(event) => start(event, 'inner', i)} onKeyDown={(event) => keyMove(event, 'inner', i)} />
-            </g>)}
-            {corners.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={9}
-              className="outer-handle" tabIndex={locked ? -1 : 0} role="button" aria-label={`${['Top left', 'Top right', 'Bottom right', 'Bottom left'][i]} corner. Adjust with arrow keys.`}
-              onPointerDown={(event) => start(event, 'corner', i)} onKeyDown={(event) => keyMove(event, 'corner', i)} />)}
-          </>}
-        </svg>
+      <div className="editor-zoom" role="group" aria-label="Card preview magnification">
+        {EDITOR_ZOOMS.map((level) => <button key={level} type="button" aria-pressed={zoom === level}
+          disabled={busy || imageState !== 'ready' || panning} onClick={() => changeZoom(level)}>{level === 1 ? 'Fit' : `${level * 100}%`}</button>)}
+      </div>
+      {zoom > 1 && <p className="footnote">Drag the image background or scroll to pan. Drag a guide to adjust it. Choose Fit to restore the full view.</p>}
+      <div ref={viewport} className={`editor-viewport${zoom > 1 ? ' editor-zoomed' : ''}`} tabIndex={zoom > 1 ? 0 : -1} aria-label="Scrollable card preview">
+        <div ref={stage} className="editor-stage" style={{ aspectRatio: `${width} / ${height}`, width: `${zoom * 100}%` }}>
+          <img src={artifactUrl(target, 'rectified_clean_preview.png', revision)}
+            alt="Unmarked rectified card and surrounding pixels" onLoad={() => setImageState('ready')} onError={() => setImageState('error')} draggable={false} />
+          <svg ref={svg} viewBox={`0 0 ${width} ${height}`} aria-label="Editable card borders"
+            className={panning ? 'editor-panning' : undefined} onPointerDown={startPan}
+            onPointerMove={move} onPointerUp={stop} onPointerCancel={stop} onLostPointerCapture={stop}>
+            {imageState === 'ready' && <>
+              <polygon points={points} className="outer-guide-shadow" />
+              <polygon points={points} className="outer-guide" />
+              {corners.map(([x1, y1], i) => {
+                const [x2, y2] = corners[(i + 1) % 4]
+                return <line key={i} x1={x1} y1={y1} x2={x2} y2={y2}
+                  className={`line-hit ${i % 2 === 0 ? 'horizontal-hit' : 'vertical-hit'}`}
+                  tabIndex={locked ? -1 : 0} role="button" aria-label={`${['Top', 'Right', 'Bottom', 'Left'][i]} outer edge. Adjust with arrow keys.`}
+                  onPointerDown={(event) => start(event, 'edge', i)} onKeyDown={(event) => keyMove(event, 'edge', i)} />
+              })}
+              {guides.map(([x1, y1, x2, y2], i) => <g key={i}>
+                <line x1={x1} y1={y1} x2={x2} y2={y2} className="inner-guide-shadow" />
+                <line x1={x1} y1={y1} x2={x2} y2={y2} className="inner-guide" />
+                <line x1={x1} y1={y1} x2={x2} y2={y2} className={`line-hit ${i < 2 ? 'vertical-hit' : 'horizontal-hit'}`} onPointerDown={(event) => start(event, 'inner', i)} />
+                <circle cx={(x1 + x2) / 2} cy={(y1 + y2) / 2} r={8 / zoom} className="inner-handle" tabIndex={locked ? -1 : 0} role="button" aria-label={`${['Left', 'Right', 'Top', 'Bottom'][i]} inner line. Adjust with arrow keys.`}
+                  onPointerDown={(event) => start(event, 'inner', i)} onKeyDown={(event) => keyMove(event, 'inner', i)} />
+              </g>)}
+              {corners.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={9 / zoom}
+                className="outer-handle" tabIndex={locked ? -1 : 0} role="button" aria-label={`${['Top left', 'Top right', 'Bottom right', 'Bottom left'][i]} corner. Adjust with arrow keys.`}
+                onPointerDown={(event) => start(event, 'corner', i)} onKeyDown={(event) => keyMove(event, 'corner', i)} />)}
+            </>}
+          </svg>
+        </div>
       </div>
       {imageState === 'error' && <p role="alert" className="error">Clean preview unavailable. Create a new analysis with the updated backend.</p>}
     </div>

@@ -495,3 +495,30 @@ test('magnifier placement flips at viewport edges and stays on screen', () => {
   assert.deepEqual(lensPosition(100, 100, 200, 200), { left: 8, top: 8 })
   assert.equal(lensPosition(50, 50, 150, 150), null)
 })
+import { EDITOR_ZOOMS, zoomScrollOffset } from '../src/editorZoom.ts'
+
+test('main editor zoom levels are relative to the fitted preview', () => {
+  assert.deepEqual(EDITOR_ZOOMS, [1, 1.5, 2, 3])
+})
+
+test('zooming in preserves the centre of the visible image', () => {
+  assert.equal(zoomScrollOffset(0, 600, 600, 1200, 600), 300)
+  assert.equal(zoomScrollOffset(0, 800, 800, 1600, 600), 500)
+})
+
+test('zooming again after panning preserves the normalized centre', () => {
+  assert.equal(zoomScrollOffset(450, 1200, 600, 1800, 600), 825)
+  assert.equal(zoomScrollOffset(825, 1800, 600, 1200, 600), 450)
+})
+
+test('zoom scrolling clamps at image boundaries and when the image fits', () => {
+  assert.equal(zoomScrollOffset(0, 1200, 600, 900, 600), 0)
+  assert.equal(zoomScrollOffset(600, 1200, 600, 900, 600), 300)
+  assert.equal(zoomScrollOffset(450, 1200, 600, 600, 600), 0)
+})
+
+test('invalid or hidden viewport dimensions do not produce invalid scroll positions', () => {
+  assert.equal(zoomScrollOffset(0, 0, 0, 1200, 600), 0)
+  assert.equal(zoomScrollOffset(NaN, 600, 600, 1200, 600), 0)
+  assert.equal(zoomScrollOffset(0, 600, 600, 1200, -1), 0)
+})
