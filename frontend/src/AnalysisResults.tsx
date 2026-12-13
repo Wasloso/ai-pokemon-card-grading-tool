@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { artifactUrl, correctGeometry, correctCentering, resetAnalysis, type AnalysisResponse, type ConditionReport } from './api'
+import { useEffect, useId, useRef, useState } from 'react'
+import { artifactUrl, correctGeometry, correctCentering, resetAnalysis, type AnalysisResponse, type AnalysisTarget, type ConditionReport } from './api'
 import BorderEditor from './BorderEditor'
 import GradeEstimates from './GradeEstimates'
 import DamageInspector from './DamageInspector'
@@ -70,13 +70,18 @@ function ConditionTable({ title, section, names, ai = false, edges = false, onIn
   )
 }
 
-export default function AnalysisResults({ result, ready, onResult, onBusyChange }: {
+export default function AnalysisResults({ result, paired = false, ready, onResult, onBusyChange }: {
   result: AnalysisResponse
+  paired?: boolean
   ready: boolean
   onResult: (result: AnalysisResponse) => void
   onBusyChange: (busy: boolean) => void
 }) {
   const { report, analysis_id: id } = result
+  const target: AnalysisTarget = paired ? { id, side: report.card_side } : id
+  const sideLabel = report.card_side === 'front' ? 'Front' : 'Back'
+  const titleId = useId()
+  const captureQualityId = useId()
   const p = report.preview_padding ?? 24
   const starting = initialLines(report)
   const [corners, setCorners] = useState<Corners>(() => initialCorners(p))
@@ -127,18 +132,18 @@ export default function AnalysisResults({ result, ready, onResult, onBusyChange 
     let geometrySaved = false
     try {
       if (reset) {
-        const updated = await resetAnalysis(id, controller.signal)
+        const updated = await resetAnalysis(target, controller.signal)
         if (!controller.signal.aborted) accept(updated)
       } else {
         if (outerChanged) {
-          const updated = await correctGeometry(id, corners, controller.signal)
+          const updated = await correctGeometry(target, corners, controller.signal)
           if (controller.signal.aborted) return
           geometrySaved = true
           // Publish the successful revision before attempting a second independent PATCH.
           accept(updated, innerChanged && projected ? projected : undefined)
         }
         if (innerChanged && projected) {
-          const updated = await correctCentering(id, projected, controller.signal)
+          const updated = await correctCentering(target, projected, controller.signal)
           if (!controller.signal.aborted) accept(updated)
         }
       }
@@ -157,12 +162,22 @@ export default function AnalysisResults({ result, ready, onResult, onBusyChange 
   }
 
   return (
-    <section className="panel" aria-labelledby="results-title">
+    <section className="panel" aria-labelledby={titleId}>
       <div className="panel-heading">
-        <div><h2 id="results-title">Analysis results</h2><p>{report.card_side === 'back' ? 'Back' : 'Front'} · {report.geometry_source} geometry</p></div>
+        <div>
+          <h2 id={titleId}>{paired ? `${sideLabel} inspection` : 'Analysis results'}</h2>
+          <p>{!paired && `${sideLabel} · `}{report.geometry_source} geometry</p>
+        </div>
         <Status value={report.geometry_status} />
       </div>
       {report.geometry_status !== 'supported' && <p className="review-note">Outer geometry requires review. Dependent measurements may be inaccurate.</p>}
+      {report.capture_quality && <section className="capture-quality" aria-labelledby={captureQualityId}>
+        <h3 id={captureQualityId}>Photo quality</h3>
+        {report.capture_quality.issues.length ? <>
+          <p className="review-note">Consider retaking this photo.</p>
+          <ul>{report.capture_quality.issues.map((issue) => <li key={issue.code}>{issue.message}</li>)}</ul>
+        </> : <p className="footnote">No obvious photo quality issues detected.</p>}
+      </section>}
       <div className="results-grid">
         <div className="result-image-column">
           <div className="editor-actions">
@@ -170,13 +185,13 @@ export default function AnalysisResults({ result, ready, onResult, onBusyChange 
             <button type="button" disabled={busy || !dirty} onClick={discard}>Discard edits</button>
             <button type="button" disabled={!ready || busy} onClick={() => void save(true)}>Reset analysis</button>
           </div>
-          <BorderEditor key={revision} result={result} revision={revision} corners={corners} lines={lines}
+          <BorderEditor key={revision} target={target} padding={p} revision={revision} corners={corners} lines={lines}
             busy={busy} disabled={!ready} estimated={starting.estimated} onCorners={setCorners} onLines={setLines} />
           {error && <p role="alert" className="error">{error}</p>}
           {busy && <p role="status" className="footnote">Updating analysis…</p>}
           {!projected && dirty && <p className="review-note">Inner guides must fit inside the outer outline for a valid live measurement.</p>}
           {outerChanged && <p className="footnote">Saving outer changes recalculates geometry and condition. {innerChanged ? 'Edited inner lines will be mapped onto the new preview and saved next.' : 'Inner borders will be detected again automatically.'}</p>}
-          <a className="result-link" href={`${artifactUrl(id, 'outline.png')}?revision=${revision}`} target="_blank" rel="noreferrer">View saved original outline ↗</a>
+          <a className="result-link" href={artifactUrl(target, 'outline.png', revision)} target="_blank" rel="noreferrer">View saved original outline ↗</a>
         </div>
         <div className="result-details">
           <section className="result-section">
@@ -196,11 +211,13 @@ export default function AnalysisResults({ result, ready, onResult, onBusyChange 
         </div>
       </div>
       <div ref={damageRef} tabIndex={-1} className="damage-anchor">
-        <DamageInspector result={result} revision={revision} selected={selectedRegion} onSelect={setSelectedRegion} outerChanged={outerChanged} busy={busy} />
+        <DamageInspector target={target} report={report} revision={revision} selected={selectedRegion} onSelect={setSelectedRegion} outerChanged={outerChanged} busy={busy} />
       </div>
       <p className="footnote">* Requires review. Whitening is a share of analyzed pixels, not a condition grade. AI scores are uncalibrated estimates of corner wear, not whitening measurements.</p>
-      <p className="footnote filename">Analysis ID: {id}</p>
-      <a className="result-link" href={`/api/analyses/${id}`} target="_blank" rel="noreferrer">View full JSON report ↗</a>
+      {!paired && <>
+        <p className="footnote filename">Analysis ID: {id}</p>
+        <a className="result-link" href={`/api/analyses/${id}`} target="_blank" rel="noreferrer">View full JSON report ↗</a>
+      </>}
     </section>
   )
 }

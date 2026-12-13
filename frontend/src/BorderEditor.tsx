@@ -1,11 +1,12 @@
 import { useRef, useState, type PointerEvent, type KeyboardEvent } from 'react'
-import { artifactUrl, type AnalysisResponse } from './api'
+import { artifactUrl, type AnalysisTarget } from './api'
 import { moveCorner, moveDraftLine, moveOuterEdge, previewSize,
   type Corners, type Lines, type Point } from './borderMath'
 
 type Guide = 'corner' | 'edge' | 'inner'
 interface Props {
-  result: AnalysisResponse
+  target: AnalysisTarget
+  padding: number
   revision: number
   corners: Corners
   lines: Lines
@@ -16,8 +17,7 @@ interface Props {
   onLines: (lines: Lines) => void
 }
 
-export default function BorderEditor({ result, revision, corners, lines, busy, disabled, estimated, onCorners, onLines }: Props) {
-  const p = result.report.preview_padding ?? 24
+export default function BorderEditor({ target, padding: p, revision, corners, lines, busy, disabled, estimated, onCorners, onLines }: Props) {
   const { width, height } = previewSize(p)
   const [imageState, setImageState] = useState<'loading' | 'ready' | 'error'>('loading')
   const svg = useRef<SVGSVGElement>(null)
@@ -87,7 +87,7 @@ export default function BorderEditor({ result, revision, corners, lines, busy, d
       <p className="footnote">Drag either border directly. Use Tab and arrow keys for fine adjustment (Shift: 5 px).</p>
       {estimated && <p className="review-note">Some automatic inner lines are unavailable. Starting positions are estimates; verify all four before saving an inner correction.</p>}
       <div className="editor-stage" style={{ aspectRatio: `${width} / ${height}` }}>
-        <img src={`${artifactUrl(result.analysis_id, 'rectified_clean_preview.png')}?revision=${revision}`}
+        <img src={artifactUrl(target, 'rectified_clean_preview.png', revision)}
           alt="Unmarked rectified card and surrounding pixels" onLoad={() => setImageState('ready')} onError={() => setImageState('error')} draggable={false} />
         <svg ref={svg} viewBox={`0 0 ${width} ${height}`} aria-label="Editable card borders"
           onPointerMove={move} onPointerUp={stop} onPointerCancel={stop} onLostPointerCapture={stop}>

@@ -1,4 +1,4 @@
-import { artifactUrl, type AnalysisReport, type Measurement } from './api.ts'
+import { artifactUrl, type AnalysisReport, type AnalysisTarget, type Measurement } from './api.ts'
 
 export const CORNER_NAMES = ['top_left', 'top_right', 'bottom_left', 'bottom_right'] as const
 export const EDGE_NAMES = ['top', 'right', 'bottom', 'left'] as const
@@ -55,7 +55,7 @@ export function availableView(inspection: RegionInspection, preferred: DamageVie
   return (['original', 'preview', 'mask'] as const).find((view) => inspection.paths[view] !== null) ?? null
 }
 
-export function inspectionUrl(id: string, inspection: RegionInspection, view: DamageView, revision: number): string | null {
+export function inspectionUrl(target: AnalysisTarget, inspection: RegionInspection, view: DamageView, revision: number): string | null {
   const path = inspection.paths[view]
-  return path ? `${artifactUrl(id, path)}?revision=${revision}` : null
+  return path ? artifactUrl(target, path, revision) : null
 }

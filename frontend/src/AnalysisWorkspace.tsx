@@ -1,25 +1,30 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { createAnalysis, MAX_IMAGE_BYTES, type AnalysisOptions, type AnalysisResponse } from './api'
+import { createAnalysis, createPairedAnalysis, MAX_IMAGE_BYTES, type AnalysisResponse, type CardSide,
+  type ConditionOptions, type PairedAnalysisResponse } from './api'
 import AnalysisResults from './AnalysisResults'
+import PairedAnalysisResults from './PairedAnalysisResults'
 
 interface Props {
   ready: boolean
   aiAvailable: boolean
 }
 
-export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
-  const [file, setFile] = useState<File | null>(null)
-  const [preview, setPreview] = useState<string | null>(null)
-  const [options, setOptions] = useState<AnalysisOptions>({
-    side: 'back', whitening: true, edge_whitening: true,
-    rotate_180: false, corner_wear: false,
-  })
-  const [result, setResult] = useState<AnalysisResponse | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [correctionBusy, setCorrectionBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const request = useRef<AbortController | null>(null)
+type PhotoSlot = CardSide | 'single'
+interface Photo {
+  file: File | null
+  rotate: boolean
+}
 
+const EMPTY_PHOTO: Photo = { file: null, rotate: false }
+
+function PhotoInput({ title, photo, onFile, onRotate }: {
+  title: string
+  photo: Photo
+  onFile: (file: File | null) => boolean
+  onRotate: (rotate: boolean) => void
+}) {
+  const [preview, setPreview] = useState<string | null>(null)
+  const { file, rotate } = photo
   useEffect(() => {
     if (!file) {
       setPreview(null)
@@ -30,38 +35,91 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
     return () => URL.revokeObjectURL(url)
   }, [file])
 
+  return <div className="photo-input">
+    <label className="field">
+      <span>{title}</span>
+      <input type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+        onChange={(event) => {
+          if (!onFile(event.target.files?.[0] ?? null)) event.target.value = ''
+        }} />
+    </label>
+    <div className="upload-preview">
+      {preview ? <img src={preview} alt={title} /> : <p>No image selected</p>}
+      {file && <span className="footnote filename">{file.name}</span>}
+    </div>
+    <label className="check-option"><input type="checkbox" checked={rotate}
+      aria-label={`Rotate ${title.toLowerCase()} 180°`} onChange={(event) => onRotate(event.target.checked)} /> Rotate 180°</label>
+  </div>
+}
+
+export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
+  const [paired, setPaired] = useState(false)
+  const [side, setSide] = useState<CardSide>('back')
+  const [photos, setPhotos] = useState<Record<PhotoSlot, Photo>>({
+    single: EMPTY_PHOTO, front: EMPTY_PHOTO, back: EMPTY_PHOTO,
+  })
+  const [options, setOptions] = useState<ConditionOptions>({ whitening: true, edge_whitening: true, corner_wear: false })
+  const [result, setResult] = useState<AnalysisResponse | PairedAnalysisResponse | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [correctionBusy, setCorrectionBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const request = useRef<AbortController | null>(null)
+  const canAnalyze = paired ? Boolean(photos.front.file && photos.back.file) : Boolean(photos.single.file)
+
   useEffect(() => () => request.current?.abort(), [])
 
-  function selectFile(next: File | null) {
+  function clearResult() {
     setResult(null)
     setError(null)
-    if (next && (next.size === 0 || next.size > MAX_IMAGE_BYTES)) {
-      setFile(null)
-      setError(next.size === 0 ? 'Empty image.' : 'Image exceeds 15 MiB.')
-      return
-    }
-    setFile(next)
   }
 
-  function updateOptions(next: Partial<AnalysisOptions>) {
+  function updatePhoto(slot: PhotoSlot, update: Partial<Photo>) {
+    setPhotos((previous) => ({ ...previous, [slot]: { ...previous[slot], ...update } }))
+    clearResult()
+  }
+
+  function selectFile(slot: PhotoSlot, next: File | null) {
+    if (next && (next.size === 0 || next.size > MAX_IMAGE_BYTES)) {
+      updatePhoto(slot, { file: null })
+      const label = slot === 'front' ? 'Front photo' : slot === 'back' ? 'Back photo' : 'Card photo'
+      setError(next.size === 0 ? `${label} is empty.` : `${label} exceeds 15 MiB.`)
+      return false
+    }
+    updatePhoto(slot, { file: next })
+    return true
+  }
+
+  function updateOptions(next: Partial<ConditionOptions>) {
     setOptions((previous) => ({ ...previous, ...next }))
-    setResult(null)
-    setError(null)
+    clearResult()
+  }
+
+  function updateResult(updated: AnalysisResponse) {
+    setResult((previous) => {
+      if (!previous || previous.analysis_id !== updated.analysis_id) return previous
+      return 'report' in previous ? updated : { ...previous, [updated.report.card_side]: updated.report }
+    })
   }
 
   async function analyze(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!file || !ready || correctionBusy || request.current) return
+    if (!canAnalyze || !ready || correctionBusy || request.current) return
     const controller = new AbortController()
     request.current = controller
     setBusy(true)
-    setError(null)
-    setResult(null)
+    clearResult()
     try {
-      const response = await createAnalysis(file, {
-        ...options, corner_wear: aiAvailable && options.corner_wear,
-      }, controller.signal)
-      if (!controller.signal.aborted) setResult(response)
+      const condition = { ...options, corner_wear: aiAvailable && options.corner_wear }
+      const { front, back, single } = photos
+      if (paired && front.file && back.file) {
+        const response = await createPairedAnalysis({ front: front.file, back: back.file }, {
+          ...condition, rotate_front_180: front.rotate, rotate_back_180: back.rotate,
+        }, controller.signal)
+        if (!controller.signal.aborted) setResult(response)
+      } else if (!paired && single.file) {
+        const response = await createAnalysis(single.file, { ...condition, side, rotate_180: single.rotate }, controller.signal)
+        if (!controller.signal.aborted) setResult(response)
+      }
     } catch (error: unknown) {
       if (!controller.signal.aborted) {
         setError(error instanceof Error ? error.message : 'Unexpected analysis error.')
@@ -76,27 +134,44 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
     <>
       <section className="panel" aria-labelledby="analysis-title">
         <h2 id="analysis-title">Card analysis</h2>
-        <p>Upload one photo of a card. JPEG or PNG, up to 15 MiB.</p>
+        <p>JPEG or PNG, up to 15 MiB per photo.</p>
         <form onSubmit={analyze} aria-busy={busy}>
           <fieldset className="analysis-form" disabled={busy || correctionBusy}>
-            <div className="upload-preview">
-              {preview ? <img src={preview} alt="Selected card" /> : <p>No image selected</p>}
-              {file && <span className="footnote filename">{file.name}</span>}
+            <label className="field analysis-mode">
+              <span>Photos to analyze</span>
+              <select value={paired ? 'paired' : 'single'} onChange={(event) => {
+                setPaired(event.target.value === 'paired')
+                clearResult()
+              }}>
+                <option value="single">One side</option>
+                <option value="paired">Front and back</option>
+              </select>
+            </label>
+            <div>
+              <div hidden={paired}>
+                <PhotoInput title="Card photo" photo={photos.single}
+                  onFile={(file) => selectFile('single', file)} onRotate={(rotate) => updatePhoto('single', { rotate })} />
+              </div>
+              <div hidden={!paired}>
+                <div className="paired-photo-inputs">
+                  {(['front', 'back'] as const).map((slot) =>
+                    <PhotoInput key={slot} title={slot === 'front' ? 'Front photo' : 'Back photo'} photo={photos[slot]}
+                      onFile={(file) => selectFile(slot, file)} onRotate={(rotate) => updatePhoto(slot, { rotate })} />
+                  )}
+                </div>
+              </div>
             </div>
             <div className="form-controls">
-              <label className="field">
-                <span>Card image</span>
-                <input type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png"
-                  onChange={(event) => selectFile(event.target.files?.[0] ?? null)} />
-              </label>
-              <label className="field">
+              {!paired && <label className="field">
                 <span>Card side</span>
-                <select value={options.side}
-                  onChange={(event) => updateOptions({ side: event.target.value === 'front' ? 'front' : 'back' })}>
+                <select value={side} onChange={(event) => {
+                  setSide(event.target.value === 'front' ? 'front' : 'back')
+                  clearResult()
+                }}>
                   <option value="front">Front</option>
                   <option value="back">Back</option>
                 </select>
-              </label>
+              </label>}
               <label className="check-option"><input type="checkbox" checked={options.whitening}
                 onChange={(event) => updateOptions({ whitening: event.target.checked })} /> Corner whitening</label>
               <label className="check-option"><input type="checkbox" checked={options.edge_whitening}
@@ -105,19 +180,20 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
                 disabled={!aiAvailable}
                 onChange={(event) => updateOptions({ corner_wear: event.target.checked })} /> AI corner wear</label>
               {!aiAvailable && <span className="footnote">AI is not currently available.</span>}
-              <label className="check-option"><input type="checkbox" checked={options.rotate_180}
-                onChange={(event) => updateOptions({ rotate_180: event.target.checked })} /> Rotate card 180°</label>
-              <button className="primary-button" type="submit" disabled={!ready || !file || busy}>
-                {busy ? 'Analyzing…' : 'Analyze card'}
+              <button className="primary-button" type="submit" disabled={!ready || !canAnalyze || busy}>
+                {busy ? 'Analyzing…' : paired ? 'Analyze both sides' : 'Analyze card'}
               </button>
             </div>
           </fieldset>
         </form>
-        {busy && <p role="status" className="analysis-progress"><span className="spinner" aria-hidden="true" /> Analyzing card…</p>}
+        {busy && <p role="status" className="analysis-progress"><span className="spinner" aria-hidden="true" /> {paired ? 'Analyzing both sides…' : 'Analyzing card…'}</p>}
         {!ready && !busy && <p className="footnote">Connect to the backend before analyzing.</p>}
         {error && <p role="alert" className="error">{error}</p>}
       </section>
-      {result && <AnalysisResults key={result.analysis_id} result={result} ready={ready} onResult={setResult} onBusyChange={setCorrectionBusy} />}
+      {result && ('report' in result
+        ? <AnalysisResults key={result.analysis_id} result={result} ready={ready} onResult={updateResult} onBusyChange={setCorrectionBusy} />
+        : <PairedAnalysisResults key={result.analysis_id} result={result} ready={ready} busy={correctionBusy}
+          onResult={updateResult} onBusyChange={setCorrectionBusy} />)}
     </>
   )
 }

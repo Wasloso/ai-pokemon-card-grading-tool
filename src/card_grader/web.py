@@ -6,6 +6,7 @@ import shutil
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Lock
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID, uuid4
@@ -17,6 +18,7 @@ if TYPE_CHECKING:
     from card_grader.analysis import WearPredictor
 
 logger = logging.getLogger(__name__)
+CardSide = Literal["front", "back"]
 
 # Server-side configuration, independent of incoming requests
 @dataclass(frozen=True)
@@ -74,6 +76,12 @@ class AnalysisResponse(BaseModel):
     report: dict[str, Any]
 
 
+class PairedAnalysisResponse(BaseModel):
+    analysis_id: str
+    front: dict[str, Any]
+    back: dict[str, Any]
+
+
 class GeometryCorrection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     preview_corners: tuple[
@@ -90,10 +98,11 @@ class CenteringCorrection(BaseModel):
 
 
 def _create_analysis(
-    settings: WebSettings,
+    directory: Path,
+    analysis_id: str,
     image: UploadFile,
     *,
-    side: str,
+    side: CardSide,
     whitening: bool,
     edge_whitening: bool,
     rotate_180: bool,
@@ -103,6 +112,7 @@ def _create_analysis(
     """Validate the upload, run the shared pipeline and retain successful results."""
     # Lazy imports: health checks do not need the image analysis stack
     from card_grader.analysis import analyze_card
+    from card_grader.geometry import CardOutlineNotFoundError
     from card_grader.images import MAX_BYTES, decode_image
 
     wear_options = _wear_options(corner_wear, predictor)
@@ -117,12 +127,10 @@ def _create_analysis(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    analysis_id = str(uuid4())
-    directory = settings.analysis_root / analysis_id
     created = False
     completed = False
     try:
-        settings.analysis_root.mkdir(parents=True, exist_ok=True)
+        directory.parent.mkdir(parents=True, exist_ok=True)
         directory.mkdir(exist_ok=False)
         created = True
 
@@ -140,6 +148,8 @@ def _create_analysis(
                 rotate_180=rotate_180,
                 **wear_options,
             )
+        except CardOutlineNotFoundError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except ValueError as exc:
             logger.info("Card analysis rejected (%s): %s", analysis_id, exc)
             raise HTTPException(
@@ -176,6 +186,49 @@ def _create_analysis(
                 shutil.rmtree(directory)
             except OSError:
                 logger.exception("Could not clean failed analysis (%s)", analysis_id)
+
+
+def _create_paired_analysis(
+    settings: WebSettings,
+    front: UploadFile,
+    back: UploadFile,
+    *,
+    whitening: bool,
+    edge_whitening: bool,
+    rotate_front_180: bool,
+    rotate_back_180: bool,
+    corner_wear: bool,
+    predictor: "WearPredictor | None",
+) -> PairedAnalysisResponse:
+    analysis_id = str(uuid4())
+    directory = _analysis_directory(settings, analysis_id)
+    reports = {}
+    try:
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".pair-", dir=directory.parent) as staged:
+            staging = Path(staged)
+            photos: tuple[tuple[CardSide, UploadFile, bool], ...] = (
+                ("front", front, rotate_front_180), ("back", back, rotate_back_180)
+            )
+            for side, image, rotate_180 in photos:
+                try:
+                    result = _create_analysis(
+                        staging / side, analysis_id, image, side=side,
+                        whitening=whitening, edge_whitening=edge_whitening,
+                        rotate_180=rotate_180, corner_wear=corner_wear, predictor=predictor,
+                    )
+                except HTTPException as exc:
+                    raise HTTPException(
+                        status_code=exc.status_code, detail=f"{side.capitalize()} photo: {exc.detail}"
+                    ) from exc
+                reports[side] = result.report
+
+            response = PairedAnalysisResponse(analysis_id=analysis_id, **reports)
+            os.replace(staging, directory)
+        return response
+    except OSError as exc:
+        logger.exception("Could not save paired analysis (%s)", analysis_id)
+        raise HTTPException(status_code=500, detail="Card analysis failed") from exc
 
 
 _CORNERS = ("top_left", "top_right", "bottom_right", "bottom_left")
@@ -231,7 +284,9 @@ def _read_stored_json(path: Path) -> dict[str, Any]:
         logger.exception("Could not read stored analysis metadata")
         raise HTTPException(status_code=500, detail="Stored analysis is invalid") from exc
 
-def _load_snapshot(settings: WebSettings, analysis_id: str):
+def _analysis_directory(
+    settings: WebSettings, analysis_id: str, side: CardSide | None = None
+) -> Path:
     try:
         if str(UUID(analysis_id)) != analysis_id:
             raise _not_found()
@@ -239,6 +294,11 @@ def _load_snapshot(settings: WebSettings, analysis_id: str):
         raise _not_found() from exc
 
     directory = settings.analysis_root.resolve() / analysis_id
+    return directory / side if side is not None else directory
+
+
+def _load_snapshot(settings: WebSettings, analysis_id: str, side: CardSide | None = None):
+    directory = _analysis_directory(settings, analysis_id, side)
     session = _read_stored_json(directory / "session.json")
     if session.get("analysis_id") != analysis_id:
         logger.error("Stored analysis identifier mismatch (%s)", analysis_id)
@@ -255,11 +315,15 @@ def _load_snapshot(settings: WebSettings, analysis_id: str):
         results = directory / "revisions" / revision / "results"
 
     report = _read_stored_json(results / "report.json")
+    if side is not None and report.get("card_side") != side:
+        raise HTTPException(status_code=500, detail="Stored analysis is invalid")
     return directory, session, results, report
 
 
-def _load_analysis(settings: WebSettings, analysis_id: str) -> tuple[Path, dict[str, Any]]:
-    _, _, results, report = _load_snapshot(settings, analysis_id)
+def _load_analysis(
+    settings: WebSettings, analysis_id: str, side: CardSide | None = None
+) -> tuple[Path, dict[str, Any]]:
+    _, _, results, report = _load_snapshot(settings, analysis_id, side)
     return results, report
 
 
@@ -319,9 +383,10 @@ def _correct_analysis(
     analysis_id: str,
     correction: GeometryCorrection | CenteringCorrection,
     *,
+    side: CardSide | None = None,
     predictor: "WearPredictor | None" = None,
 ) -> AnalysisResponse:
-    directory, session, results, report = _load_snapshot(settings, analysis_id)
+    directory, session, results, report = _load_snapshot(settings, analysis_id, side)
     revision = None
     completed = False
     try:
@@ -412,8 +477,10 @@ def _correct_analysis(
                 logger.exception("Could not clean failed correction (%s)", analysis_id)
 
 
-def _reset_analysis(settings: WebSettings, analysis_id: str) -> AnalysisResponse:
-    directory, session, _, _ = _load_snapshot(settings, analysis_id)
+def _reset_analysis(
+    settings: WebSettings, analysis_id: str, side: CardSide | None = None
+) -> AnalysisResponse:
+    directory, session, _, _ = _load_snapshot(settings, analysis_id, side)
     report = _read_stored_json(directory / "results" / "report.json")
     response = AnalysisResponse(analysis_id=analysis_id, report=report)
     try:
@@ -468,15 +535,17 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     )
     def create_analysis(
         image: Annotated[UploadFile, File()],
-        side: Annotated[Literal["front", "back"], Form()],
+        side: Annotated[CardSide, Form()],
         whitening: Annotated[bool, Form()] = True,
         edge_whitening: Annotated[bool, Form()] = True,
         rotate_180: Annotated[bool, Form()] = False,
         corner_wear: Annotated[bool, Form()] = False,
     ) -> AnalysisResponse:
         with correction_lock:
+            analysis_id = str(uuid4())
             return _create_analysis(
-                settings,
+                _analysis_directory(settings, analysis_id),
+                analysis_id,
                 image,
                 side=side,
                 whitening=whitening,
@@ -486,14 +555,48 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                 predictor=app.state.wear_predictor,
             )
 
+    @app.post(
+        "/api/paired-analyses",
+        response_model=PairedAnalysisResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["analyses"],
+    )
+    def create_paired_analysis(
+        front: Annotated[UploadFile, File()],
+        back: Annotated[UploadFile, File()],
+        whitening: Annotated[bool, Form()] = True,
+        edge_whitening: Annotated[bool, Form()] = True,
+        rotate_front_180: Annotated[bool, Form()] = False,
+        rotate_back_180: Annotated[bool, Form()] = False,
+        corner_wear: Annotated[bool, Form()] = False,
+    ) -> PairedAnalysisResponse:
+        with correction_lock:
+            return _create_paired_analysis(
+                settings, front, back, whitening=whitening, edge_whitening=edge_whitening,
+                rotate_front_180=rotate_front_180, rotate_back_180=rotate_back_180,
+                corner_wear=corner_wear, predictor=app.state.wear_predictor,
+            )
+
+    @app.get(
+        "/api/paired-analyses/{analysis_id}",
+        response_model=PairedAnalysisResponse,
+        tags=["analyses"],
+    )
+    def get_paired_analysis(analysis_id: str, response: Response) -> PairedAnalysisResponse:
+        with correction_lock:
+            _, front = _load_analysis(settings, analysis_id, "front")
+            _, back = _load_analysis(settings, analysis_id, "back")
+        response.headers["Cache-Control"] = "no-store"
+        return PairedAnalysisResponse(analysis_id=analysis_id, front=front, back=back)
+
     @app.get(
         "/api/analyses/{analysis_id}",
         response_model=AnalysisResponse,
         tags=["analyses"],
     )
-    def get_analysis(analysis_id: str, response: Response) -> AnalysisResponse:
+    def get_analysis(analysis_id: str, response: Response, side: CardSide | None = None) -> AnalysisResponse:
         with correction_lock:
-            _, report = _load_analysis(settings, analysis_id)
+            _, report = _load_analysis(settings, analysis_id, side)
         response.headers["Cache-Control"] = "no-store"
         return AnalysisResponse(analysis_id=analysis_id, report=report)
 
@@ -503,11 +606,11 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         responses={200: {"content": {"image/png": {}}}},
         tags=["analyses"],
     )
-    def get_artifact(analysis_id: str, artifact_path: str) -> Response:
+    def get_artifact(analysis_id: str, artifact_path: str, side: CardSide | None = None) -> Response:
         if artifact_path not in _ARTIFACT_PATHS:
             raise _not_found()
         with correction_lock:
-            results, _ = _load_analysis(settings, analysis_id)
+            results, _ = _load_analysis(settings, analysis_id, side)
             path = _stored_file(results / artifact_path)
             # Read before releasing the lock so deletion cannot invalidate the response.
             content = path.read_bytes()
@@ -525,10 +628,12 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         response_model=AnalysisResponse,
         tags=["analyses"],
     )
-    def correct_geometry(analysis_id: str, correction: GeometryCorrection, response: Response) -> AnalysisResponse:
+    def correct_geometry(
+        analysis_id: str, correction: GeometryCorrection, response: Response, side: CardSide | None = None
+    ) -> AnalysisResponse:
         with correction_lock:
             result = _correct_analysis(
-                settings, analysis_id, correction, predictor=app.state.wear_predictor
+                settings, analysis_id, correction, side=side, predictor=app.state.wear_predictor
             )
         response.headers["Cache-Control"] = "no-store"
         return result
@@ -538,9 +643,11 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         response_model=AnalysisResponse,
         tags=["analyses"],
     )
-    def correct_centering(analysis_id: str, correction: CenteringCorrection, response: Response) -> AnalysisResponse:
+    def correct_centering(
+        analysis_id: str, correction: CenteringCorrection, response: Response, side: CardSide | None = None
+    ) -> AnalysisResponse:
         with correction_lock:
-            result = _correct_analysis(settings, analysis_id, correction)
+            result = _correct_analysis(settings, analysis_id, correction, side=side)
         response.headers["Cache-Control"] = "no-store"
         return result
 
@@ -549,9 +656,9 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         response_model=AnalysisResponse,
         tags=["analyses"],
     )
-    def reset_analysis(analysis_id: str, response: Response) -> AnalysisResponse:
+    def reset_analysis(analysis_id: str, response: Response, side: CardSide | None = None) -> AnalysisResponse:
         with correction_lock:
-            result = _reset_analysis(settings, analysis_id)
+            result = _reset_analysis(settings, analysis_id, side)
         response.headers["Cache-Control"] = "no-store"
         return result
 

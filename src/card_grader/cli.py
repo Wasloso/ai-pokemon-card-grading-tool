@@ -66,6 +66,9 @@ def main(argv: list[str] | None = None) -> int:
     edge_quality = report["edge_quality"]
     print(f"Geometry results saved to {args.output}")
 
+    for issue in report["capture_quality"]["issues"]:
+        print(f"Photo quality: {issue['message']}")
+
     if edge_quality["status"] == "need_review":
         for name, side in edge_quality["sides"].items():
             if side["reasons"]:

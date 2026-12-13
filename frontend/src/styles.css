@@ -33,6 +33,10 @@ button:focus-visible { outline: 2px solid #8eb3f4; outline-offset: 3px; }
 
 /* Analysis form and results */
 .analysis-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; border: 0; padding: 0; margin: 20px 0 0; min-width: 0; }
+.analysis-mode { grid-column: 1 / -1; max-width: 260px; }
+.photo-input { display: grid; align-content: start; gap: 8px; min-width: 0; }
+.paired-photo-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 12px; }
+.paired-photo-inputs .upload-preview { min-height: 155px; }
 .upload-preview { display: grid; place-items: center; align-content: center; gap: 10px; min-height: 240px; padding: 12px; border: 1px dashed #4d6482; border-radius: 9px; background: #131d2b; }
 .upload-preview img { display: block; max-width: 100%; max-height: 300px; object-fit: contain; }
 .filename { overflow-wrap: anywhere; max-width: 100%; }
@@ -60,6 +64,9 @@ button:focus-visible { outline: 2px solid #8eb3f4; outline-offset: 3px; }
 .result-section h3 { font-size: 1rem; margin: 0 0 8px; }
 .measurement-status { text-transform: capitalize; }
 .review-mark, .review-note { color: #f6c67c; }
+.capture-quality { margin-top: 16px; padding: 12px 14px; border: 1px solid #344256; border-radius: 9px; }
+.capture-quality h3 { margin: 0; font-size: .95rem; }
+.capture-quality ul { margin: 6px 0 0; padding-inline-start: 20px; font-size: .88rem; }
 .ratio { margin-top: 12px; }
 .ratio-heading { display: flex; justify-content: space-between; gap: 6px; font-size: .86rem; flex-wrap: wrap; }
 .ratio-track { display: flex; height: 8px; gap: 2px; margin: 6px 0; border-radius: 4px; overflow: hidden; }
@@ -130,6 +137,10 @@ button:focus-visible { outline: 2px solid #8eb3f4; outline-offset: 3px; }
 .grade-result { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
 .grade-result strong { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .grade-result small { color: #aebacc; font-size: .78rem; }
+.paired-ratios { display: flex; flex-wrap: wrap; gap: 10px 24px; margin: 14px 0; }
+.paired-ratios dt { color: #aebacc; font-size: .84rem; }
+.paired-ratios dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+.paired-side-picker { margin: 16px 0 0; }
 .grade-standard-info summary { color: #aebacc; font-size: .85rem; cursor: pointer; }
 
 /* Native-resolution corner and edge inspection */

@@ -3,6 +3,10 @@ import numpy as np
 from card_grader.edge_quality import assess_edge_quality
 
 
+class CardOutlineNotFoundError(ValueError):
+    """The photograph did not yield a card outline to analyze."""
+
+
 # Compute the homography without resampling the image
 def _card_homography(
     image: np.ndarray, corners: np.ndarray, width: int = 630, height: int = 880
@@ -434,7 +438,7 @@ def detect_card_corners(image: np.ndarray, *, back: bool = False, adaptive: bool
     h, w = image.shape[:2]
 
     if min(h, w) < 20:
-        raise ValueError("Image is too small")
+        raise CardOutlineNotFoundError("Image is too small. Upload a higher-resolution photo of the whole card.")
 
     scale = min(1.0, DETECTION_SIZE / max(h, w))
 
@@ -496,7 +500,10 @@ def detect_card_corners(image: np.ndarray, *, back: bool = False, adaptive: bool
         pass
 
     if not candidates:
-        raise ValueError("No plausible card outline found")
+        raise CardOutlineNotFoundError(
+            "No plausible card outline found. Retake the photo with all four edges visible "
+            "and some background around the card."
+        )
 
     if diagnostics is not None:
         diagnostics["path"] = "full_search"
