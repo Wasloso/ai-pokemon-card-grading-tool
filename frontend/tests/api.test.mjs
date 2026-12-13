@@ -580,3 +580,41 @@ test('JSON export preserves complete saved reports including extra fields', () =
   assert.deepEqual(JSON.parse(sessionReportJson(saved)), saved)
   assert.deepEqual(JSON.parse(sessionReportJson(result)), result)
 })
+
+import { ACCEPTED_IMAGE_TYPES, createPairedAnalysis } from '../src/api.ts'
+
+test('file picker offers JPEG, PNG, TIFF and HEIF but not WebP', () => {
+  const types = ACCEPTED_IMAGE_TYPES.split(',')
+  for (const type of ['image/jpeg', 'image/png', 'image/tiff', 'image/heic', 'image/heif', '.jpg', '.jpeg', '.png', '.tif', '.tiff', '.heic', '.heif']) {
+    assert.ok(types.includes(type), type)
+  }
+  assert.ok(!types.includes('.webp'))
+  assert.ok(!types.includes('image/webp'))
+})
+
+test('new image formats are uploaded unchanged even when MIME is unknown', async () => {
+  for (const extension of ['tif', 'tiff', 'heic', 'heif']) {
+    const photo = new File([new Uint8Array([0, 15, 255])], `card.${extension}`)
+    await createAnalysis(photo, options, undefined, async (path, init) => {
+      assert.equal(path, '/api/analyses')
+      const uploaded = init.body.get('image')
+      assert.equal(uploaded.name, photo.name)
+      assert.deepEqual(await uploaded.arrayBuffer(), await photo.arrayBuffer())
+      return Response.json(result, { status: 201 })
+    })
+  }
+})
+
+test('paired upload accepts mixed TIFF and HEIC without client conversion', async () => {
+  const front = new File(['tiff bytes'], 'front.tif', { type: 'image/tiff' })
+  const back = new File(['heif bytes'], 'back.heic', { type: 'image/heic' })
+  const pairedOptions = { whitening: true, edge_whitening: true, corner_wear: false, rotate_front_180: false, rotate_back_180: true }
+  assert.deepEqual(await createPairedAnalysis({ front, back }, pairedOptions, undefined, async (path, init) => {
+    assert.equal(path, '/api/paired-analyses')
+    assert.equal(init.body.get('front').name, front.name)
+    assert.equal(init.body.get('back').name, back.name)
+    assert.equal(await init.body.get('front').text(), 'tiff bytes')
+    assert.equal(await init.body.get('back').text(), 'heif bytes')
+    return Response.json(pairedReport, { status: 201 })
+  }), pairedReport)
+})

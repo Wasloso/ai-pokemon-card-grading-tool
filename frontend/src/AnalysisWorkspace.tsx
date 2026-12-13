@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { createAnalysis, createPairedAnalysis, openSession, deleteSession, MAX_IMAGE_BYTES, type AnalysisResponse, type CardSide,
+import { createAnalysis, createPairedAnalysis, openSession, deleteSession, MAX_IMAGE_BYTES, ACCEPTED_IMAGE_TYPES, type AnalysisResponse, type CardSide,
   type ConditionOptions, type PairedAnalysisResponse, type SessionSummary } from './api'
 import AnalysisResults from './AnalysisResults'
 import PairedAnalysisResults from './PairedAnalysisResults'
@@ -25,8 +25,10 @@ function PhotoInput({ title, photo, onFile, onRotate }: {
   onRotate: (rotate: boolean) => void
 }) {
   const [preview, setPreview] = useState<string | null>(null)
+  const [failedPreview, setFailedPreview] = useState<string | null>(null)
   const { file, rotate } = photo
   useEffect(() => {
+    setFailedPreview(null)
     if (!file) {
       setPreview(null)
       return
@@ -39,13 +41,16 @@ function PhotoInput({ title, photo, onFile, onRotate }: {
   return <div className="photo-input">
     <label className="field">
       <span>{title}</span>
-      <input type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+      <input type="file" accept={ACCEPTED_IMAGE_TYPES}
         onChange={(event) => {
           if (!onFile(event.target.files?.[0] ?? null)) event.target.value = ''
         }} />
     </label>
     <div className="upload-preview">
-      {preview ? <img src={preview} alt={title} /> : <p>No image selected</p>}
+      {preview && failedPreview !== preview ? <img key={preview} src={preview} alt={title}
+        onError={() => setFailedPreview(preview)} /> : file
+        ? <p>Local preview unavailable. The server will decode the original photo during analysis.</p>
+        : <p>No image selected</p>}
       {file && <span className="footnote filename">{file.name}</span>}
     </div>
     <label className="check-option"><input type="checkbox" checked={rotate}
@@ -180,7 +185,7 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
     <>
       <section className="panel" aria-labelledby="analysis-title">
         <h2 id="analysis-title">Card analysis</h2>
-        <p>JPEG or PNG, up to 15 MiB per photo.</p>
+        <p>JPEG, PNG, TIFF or HEIC/HEIF, up to 15 MiB and 24 megapixels per photo.</p>
         <form onSubmit={analyze} aria-busy={busy}>
           <fieldset className="analysis-form" disabled={busy || correctionBusy || sessionBusy}>
             <label className="field analysis-mode">
