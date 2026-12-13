@@ -87,6 +87,9 @@ export interface AnalysisReport {
   geometry_status: string
   geometry_source: string
   preview_padding?: number
+  capture_quality?: {
+    issues: { code: string; message: string }[]
+  }
   centering: {
     status: string
     horizontal: [number, number] | null
@@ -139,9 +142,12 @@ export function parseAnalysisResponse(value: unknown): AnalysisResponse {
   }
   const report = value.report
   const centering = report.centering
+  const captureQuality = report.capture_quality
   if ((report.card_side !== 'front' && report.card_side !== 'back') ||
     typeof report.geometry_status !== 'string' || typeof report.geometry_source !== 'string' ||
     (report.preview_padding !== undefined && (!isNumber(report.preview_padding, 0, 10000) || !Number.isInteger(report.preview_padding))) ||
+    (captureQuality !== undefined && (!isRecord(captureQuality) || !Array.isArray(captureQuality.issues) ||
+      !captureQuality.issues.every((issue) => isRecord(issue) && typeof issue.code === 'string' && typeof issue.message === 'string'))) ||
     !isRecord(centering) || typeof centering.status !== 'string' ||
     !isPair(centering.horizontal) || !isPair(centering.vertical) ||
     (centering.sides !== undefined && (!isRecord(centering.sides) || !Object.values(centering.sides).every((side) =>

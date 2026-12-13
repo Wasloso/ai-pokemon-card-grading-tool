@@ -60,6 +60,9 @@ button:focus-visible { outline: 2px solid #8eb3f4; outline-offset: 3px; }
 .result-section h3 { font-size: 1rem; margin: 0 0 8px; }
 .measurement-status { text-transform: capitalize; }
 .review-mark, .review-note { color: #f6c67c; }
+.capture-quality { margin-top: 16px; padding: 12px 14px; border: 1px solid #344256; border-radius: 9px; }
+.capture-quality h3 { margin: 0; font-size: .95rem; }
+.capture-quality ul { margin: 6px 0 0; padding-inline-start: 20px; font-size: .88rem; }
 .ratio { margin-top: 12px; }
 .ratio-heading { display: flex; justify-content: space-between; gap: 6px; font-size: .86rem; flex-wrap: wrap; }
 .ratio-track { display: flex; height: 8px; gap: 2px; margin: 6px 0; border-radius: 4px; overflow: hidden; }

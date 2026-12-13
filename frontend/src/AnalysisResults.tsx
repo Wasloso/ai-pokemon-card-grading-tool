@@ -163,6 +163,13 @@ export default function AnalysisResults({ result, ready, onResult, onBusyChange 
         <Status value={report.geometry_status} />
       </div>
       {report.geometry_status !== 'supported' && <p className="review-note">Outer geometry requires review. Dependent measurements may be inaccurate.</p>}
+      {report.capture_quality && <section className="capture-quality" aria-labelledby="capture-quality-title">
+        <h3 id="capture-quality-title">Photo quality</h3>
+        {report.capture_quality.issues.length ? <>
+          <p className="review-note">Consider retaking this photo.</p>
+          <ul>{report.capture_quality.issues.map((issue) => <li key={issue.code}>{issue.message}</li>)}</ul>
+        </> : <p className="footnote">No obvious photo quality issues detected.</p>}
+      </section>}
       <div className="results-grid">
         <div className="result-image-column">
           <div className="editor-actions">

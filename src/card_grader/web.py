@@ -103,6 +103,7 @@ def _create_analysis(
     """Validate the upload, run the shared pipeline and retain successful results."""
     # Lazy imports: health checks do not need the image analysis stack
     from card_grader.analysis import analyze_card
+    from card_grader.geometry import CardOutlineNotFoundError
     from card_grader.images import MAX_BYTES, decode_image
 
     wear_options = _wear_options(corner_wear, predictor)
@@ -140,6 +141,8 @@ def _create_analysis(
                 rotate_180=rotate_180,
                 **wear_options,
             )
+        except CardOutlineNotFoundError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except ValueError as exc:
             logger.info("Card analysis rejected (%s): %s", analysis_id, exc)
             raise HTTPException(

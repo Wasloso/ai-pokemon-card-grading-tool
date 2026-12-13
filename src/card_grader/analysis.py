@@ -15,6 +15,7 @@ from card_grader.regions import extract_corner_regions
 from card_grader.edge_quality import assess_edge_quality
 from card_grader.centering import draw_centering, measure_centering, measure_front_centering
 from card_grader.card_layout import classify_layout
+from card_grader.capture_quality import assess_capture_quality
 from card_grader.damage_regions import extract_damage_regions
 from card_grader.edge_regions import extract_edge_regions
 from card_grader.edge_whitening import detect_edge_whitening
@@ -201,6 +202,7 @@ def analyze_card(
             recover_front_outline(image, corners, rectified, matrix, edge_quality)
         )
 
+    capture_quality = assess_capture_quality(image.shape, corners, rectified)
     damage_regions = None
 
     if export_damage_regions or whitening_enabled:
@@ -305,6 +307,7 @@ def analyze_card(
         "geometry_corrections": geometry_corrections,
         "geometry_status": edge_quality["status"],
         "edge_quality": edge_quality,
+        "capture_quality": capture_quality,
         "card_side": side,
         "layout_assessment": layout_assessment,
         "centering": centering,
