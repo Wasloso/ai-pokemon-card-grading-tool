@@ -121,7 +121,7 @@ def _sample(image: np.ndarray, points: np.ndarray) -> np.ndarray:
     )[0].astype(np.float32)
 
 # Heuristic geometric and boundary score
-def _score_candidate(points: np.ndarray, lab: np.ndarray) -> float | None:
+def _score_candidate(points: np.ndarray, lab: np.ndarray, *, tight: bool = False) -> float | None:
     h, w = lab.shape[:2]
 
     if ((points < 3) | (points >= [w - 3, h - 3])).any():
@@ -149,13 +149,23 @@ def _score_candidate(points: np.ndarray, lab: np.ndarray) -> float | None:
         inward = np.array([-edge[1], edge[0]]) / lengths[i]
         locations = a + np.linspace(0.12, 0.88, 60)[:, None] * edge
         # Rounded tips in cards are excluded, compare the two sides of each straight edge
-        inside = _sample(lab, locations + 9 * inward)
-        outside = _sample(lab, locations - 9 * inward)
-        
+        distance = 3 if tight else 9
+        inner = locations + distance * inward
+        outer = locations - distance * inward
+        inside = _sample(lab, inner)
+        outside = _sample(lab, outer)
+
         contrast = np.linalg.norm(inside - outside, axis=1)
-        
-        medians.append(float(np.median(contrast)))
-        coverage.append(float(np.mean(contrast > 12)))
+        if tight:
+            valid = ((inner >= 0) & (inner <= [w - 1, h - 1])
+                     & (outer >= 0) & (outer <= [w - 1, h - 1])).all(axis=1)
+            if valid.mean() < 0.70:
+                return None
+            medians.append(float(np.median(contrast[valid])))
+            coverage.append(float(np.mean(valid & (contrast > 12))))
+        else:
+            medians.append(float(np.median(contrast)))
+            coverage.append(float(np.mean(contrast > 12)))
 
     #A candidate needs visible evidence on most sides
     if min(medians) < 5 or sum(value >= 12 for value in medians) < 3:
@@ -164,6 +174,11 @@ def _score_candidate(points: np.ndarray, lab: np.ndarray) -> float | None:
     area_fraction = cv2.contourArea(points) / (w * h)
     center_offset = np.linalg.norm(points.mean(axis=0) / [w, h] - 0.5)
 
+    if tight:
+        # Prioritize the weakest real edge and its coverage, not just area.
+        return float(min(medians) + np.mean(medians) + 35 * min(coverage)
+                     + 10 * area_fraction - 40 * abs(ratio - CARD_RATIO))
+
     return float(
         np.mean(np.minimum(medians, 35)) + 0.4 * min(min(medians), 35)
         + 12 * min(coverage) + 8 * np.mean(coverage)
@@ -171,14 +186,49 @@ def _score_candidate(points: np.ndarray, lab: np.ndarray) -> float | None:
         - 35 * center_offset
     )
 
-def _find_candidates(mask: np.ndarray, lab: np.ndarray):
+def _fit_contour_sides(contour: np.ndarray, points: np.ndarray) -> np.ndarray | None:
+    # Fit the straight portions of the actual contour, not the rounded tips.
+    samples = contour.reshape(-1, 2).astype(np.float32)
+    lines = []
+    for i in range(4):
+        a, b = points[i], points[(i + 1) % 4]
+        edge = b - a
+        length = np.linalg.norm(edge)
+        direction = edge / length
+        inward = np.array([-direction[1], direction[0]])
+        t = (samples - a) @ direction / length
+        offset = (samples - a) @ inward
+        keep = (t >= 0.15) & (t <= 0.85) & (np.abs(offset) <= 24)
+        if keep.sum() < 12 or np.ptp(t[keep]) < 0.5:
+            return None
+        vx, vy, x, y = cv2.fitLine(samples[keep], cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
+        lines.append((np.array([x, y]), np.array([vx, vy])))
+
+    corners = []
+    for i in range(4):
+        q1, v1 = lines[i - 1]
+        q2, v2 = lines[i]
+        try:
+            k = np.linalg.solve(np.column_stack([v1, -v2]), q2 - q1)[0]
+        except np.linalg.LinAlgError:
+            return None
+        corners.append(q1 + k * v1)
+    result = np.asarray(corners, dtype=np.float32)
+    if not np.isfinite(result).all() or not cv2.isContourConvex(result) or cv2.contourArea(result, oriented=True) <= 0:
+        return None
+    if np.max(np.linalg.norm(result - points, axis=1)) > 30:
+        return None
+    return result
+
+
+def _find_candidates(mask: np.ndarray, lab: np.ndarray, *, min_area: float = 0.04, max_area: float = 0.85, tight: bool = False):
     h, w = mask.shape
-    contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE if tight else cv2.CHAIN_APPROX_SIMPLE)
 
     for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:12]:
         area = cv2.contourArea(contour)
 
-        if not 0.04 * w * h < area < 0.85 * w * h:
+        if not min_area * w * h < area < max_area * w * h:
             continue
 
         hull = cv2.convexHull(contour)
@@ -200,7 +250,13 @@ def _find_candidates(mask: np.ndarray, lab: np.ndarray):
             except ValueError:
                 continue
 
-            score = _score_candidate(points, lab)
+            if tight:
+                fitted = _fit_contour_sides(contour, points)
+                if fitted is None:
+                    continue
+                points = fitted
+
+            score = _score_candidate(points, lab, tight=tight)
 
             if score is not None:
                 yield score, points
@@ -293,7 +349,7 @@ def _fit_outline(image: np.ndarray, points: np.ndarray, radius: int | None = Non
     return result
 
 # Refine each straight side using multiscale colour gradient
-def _fit_gradient_outline(image: np.ndarray, points: np.ndarray, radius: int, *, back: bool = False) -> np.ndarray:
+def _fit_gradient_outline(image: np.ndarray, points: np.ndarray, radius: int, *, back: bool = False, tight: bool = False) -> np.ndarray:
     lab = cv2.cvtColor(image, cv2.COLOR_RGB2LAB).astype(np.float32)
     offsets = np.arange(-radius, radius + 1, dtype=np.float32)
     t = np.linspace(0.12, 0.88, 100, dtype=np.float32)
@@ -346,9 +402,24 @@ def _fit_gradient_outline(image: np.ndarray, points: np.ndarray, radius: int, *,
             & (u < len(offsets) - 2) & (v < len(offsets) - 2)
         )
 
+        # For tight scans, require real pixels on both sides of the transition.
+        # Prefer the coherent strong card boundary over faint sleeve seams.
+        if tight:
+            valid_grid = ((grid >= 0) & (grid <= [w - 1, h - 1])).all(axis=-1)
+            valid_band = np.zeros_like(valid_grid)
+            valid_band[:, 3:-3] = valid_grid[:, :-6] & valid_grid[:, 6:]
+            eligible = (
+                peaks.ravel() & (scores >= max(2.0, 0.45 * scores.max()))
+                & (lower >= 0.8) & (coherence >= 0.40)
+                & (np.abs(u - v) <= radius)
+                & (valid_band[rows, indices].mean(axis=1) >= 0.95)
+                & (u > 2) & (v > 2)
+                & (u < len(offsets) - 3) & (v < len(offsets) - 3)
+            )
+
         expanded = False
 
-        if back and (not eligible.any() or scores[eligible].max() < 0.8 * scores.max()):
+        if not tight and back and (not eligible.any() or scores[eligible].max() < 0.8 * scores.max()):
             wider = (
                 peaks.ravel()
                 & (scores >= max(10.0, 0.8 * scores.max()))
@@ -373,6 +444,8 @@ def _fit_gradient_outline(image: np.ndarray, points: np.ndarray, radius: int, *,
 
         # Prefer an outward transition only if it has consistent evidence
         utility = (scores / (scores.max() + 1e-6) - (0.25 if expanded else 1.05) * shift / radius)
+        if tight:
+            utility = scores / (scores.max() + 1e-6) - 0.15 * np.abs(shift) / radius
         j = np.argmax(np.where(eligible, utility, -np.inf))
 
         # Follow the selected line locally; do not jump to another printed edge
@@ -388,6 +461,8 @@ def _fit_gradient_outline(image: np.ndarray, points: np.ndarray, radius: int, *,
         valid = denominator < -1e-5
         delta[valid] = np.clip(0.5 * (left[valid] - right[valid]) / denominator[valid], -0.5, 0.5)
         good = middle >= max(0.75, 0.35 * np.median(middle))
+        if tight:
+            good &= valid_band[row, peak]
         if good.sum() < 60:
             lines.append((a, edge))
             continue
@@ -417,7 +492,7 @@ def _fit_gradient_outline(image: np.ndarray, points: np.ndarray, radius: int, *,
     return result 
 
 # Refine the outline on original pixels in a narrow search band
-def _refine_native_outline(image: np.ndarray, points: np.ndarray, radius: int, *, back: bool = False) -> np.ndarray:
+def _refine_native_outline(image: np.ndarray, points: np.ndarray, radius: int, *, back: bool = False, tight: bool = False) -> np.ndarray:
     h, w = image.shape[:2]
     padding = radius + 8
 
@@ -427,7 +502,7 @@ def _refine_native_outline(image: np.ndarray, points: np.ndarray, radius: int, *
     origin = np.array([left, top], dtype=np.float32)
     roi = image[top:bottom, left:right]
 
-    return _fit_gradient_outline(roi, points - origin, radius=radius, back=back) + origin
+    return _fit_gradient_outline(roi, points - origin, radius=radius, back=back, tight=tight) + origin
 
 
 # Return the best provisional outline for a single, fully visible card
@@ -471,8 +546,24 @@ def detect_card_corners(image: np.ndarray, *, back: bool = False, adaptive: bool
 
         return _refine_native_outline(image, best, radius, back=back)
 
+    tight_candidates = []
     for edges in _edge_maps(lab):
         candidates.extend(_find_candidates(edges, score_image))
+        tight_candidates.extend(_find_candidates(edges, lab, min_area=0.85, max_area=0.98, tight=True))
+
+    # Evaluate near-full-frame contours before GrabCut, whose background margin
+    # would cut into a tightly framed card. No padding enters the analysis.
+    if tight_candidates:
+        _, coarse = max(tight_candidates, key=lambda item: item[0])
+        best = (coarse + 0.5) * factors - 0.5
+        radius = int(np.clip(np.ceil(4 * max(factors)), 6, 24))
+        best = _refine_native_outline(image, best, radius=radius, tight=True)
+        # A large closed contour can also be formed by background texture.
+        # Do not replace the ordinary detector without strong native evidence.
+        if cv2.contourArea(best) >= 0.85 * w * h and _strong_outline(image, best):
+            if diagnostics is not None:
+                diagnostics["path"] = "tight_framing"
+            return best
 
     canny_best = canny_refined = None
 

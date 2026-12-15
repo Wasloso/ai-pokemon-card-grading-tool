@@ -1,4 +1,3 @@
-
 import cv2
 import numpy as np
 
@@ -108,12 +107,13 @@ def assess_edge_quality(
 
         source = source.reshape(grid.shape)
 
-        inside = (
+        valid_samples = (
             (source[..., 0] >= 0)
             & (source[..., 0] <= w - 1)
             & (source[..., 1] >= 0)
             & (source[..., 1] <= h - 1)
-        ).all(axis=1)
+        )
+        inside = valid_samples.all(axis=1)
 
         rgb = cv2.remap(
             image,
@@ -144,13 +144,38 @@ def assess_edge_quality(
             strength[:, 3:-3], axis=1
         ) + 3
 
+        # A scan may contain the entire edge but not the full search band.
+        # For partial profiles, use a short smoothing kernel and only allow
+        # peaks whose complete contrast/gradient support is in the source.
+        partial = ~inside
+        usable = inside.copy()
+        gradient_valid = np.ones_like(valid_samples)
+        if partial.any():
+            short_smooth = cv2.GaussianBlur(lab[partial], (3, 1), sigmaX=0.8)
+            short_strength = np.linalg.norm(np.gradient(short_smooth, axis=1), axis=2)
+            valid = valid_samples[partial]
+            eligible = np.zeros_like(valid)
+            # Contrast at peak +/- 3 uses a one-pixel smoothing neighborhood.
+            eligible[:, 4:-4] = np.lib.stride_tricks.sliding_window_view(valid, 9, axis=1).all(axis=-1)
+            chosen = np.argmax(np.where(eligible, short_strength, -np.inf), axis=1)
+            usable[partial] = eligible.any(axis=1)
+            peak[partial] = chosen
+            smooth[partial] = short_smooth
+            # A gradient needs two real samples on each side (smoothing + derivative).
+            real_gradient = np.zeros_like(valid)
+            real_gradient[:, 2:-2] = np.lib.stride_tricks.sliding_window_view(valid, 5, axis=1).all(axis=-1)
+            gradient_valid[partial] = real_gradient
+            # Invalid gradients must not count as competing transitions.
+            strength[partial] = np.where(real_gradient, short_strength, 0)
+
+        safe_peak = np.clip(peak, 3, strength.shape[1] - 4)
         contrast = np.linalg.norm(
-            smooth[row, peak + 3]
-            - smooth[row, peak - 3],
+            smooth[row, safe_peak + 3]
+            - smooth[row, safe_peak - 3],
             axis=1,
         )
 
-        good = inside & (contrast >= MIN_CONTRAST)
+        good = usable & (contrast >= MIN_CONTRAST)
         coverage = float(good.mean())
         reasons = []
 
@@ -207,6 +232,18 @@ def assess_edge_quality(
                 peak[good],
             )
 
+            # Do not treat an unobserved half-height crossing as a narrow edge.
+            if partial.any():
+                values = strength[good]
+                centers = peak[good, None]
+                half = np.take_along_axis(values, centers, axis=1) / 2
+                columns = np.arange(values.shape[1])[None, :]
+                below = gradient_valid[good] & (values < half)
+                complete = ((below & (columns < centers)).any(axis=1)
+                            & (below & (columns > centers)).any(axis=1))
+                if np.mean(partial[good] & ~complete) > 0.30:
+                    reasons.append("incomplete_transition")
+
             span = float(np.median(widths))
             ambiguity = float(np.mean(competing))
 
@@ -223,8 +260,8 @@ def assess_edge_quality(
             "status": "needs_review" if reasons else "supported",
             "coverage": coverage,
             "median_contrast_lab": (
-                float(np.median(contrast[inside]))
-                if inside.any()
+                float(np.median(contrast[usable]))
+                if usable.any()
                 else None
             ),
             "median_offset_px": offset,
