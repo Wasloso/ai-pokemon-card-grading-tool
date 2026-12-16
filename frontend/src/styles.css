@@ -190,3 +190,10 @@ button:focus-visible { outline: 2px solid #8eb3f4; outline-offset: 3px; }
 .session-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px; border: 1px solid #344256; background: #131d2b; border-radius: 8px; }
 .session-info { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
 .session-delete { color: #ffaba8; }
+
+/* Native-pixel manual damage editor */
+.manual-damage-scroll { overflow: auto; max-height: 65vh; background: #101722; border: 1px solid #303d4f; padding: 8px; border-radius: 8px; }
+.manual-damage-stage { position: relative; }
+.manual-damage-stage img, .manual-damage-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+.manual-damage-stage canvas { touch-action: none; cursor: crosshair; }
+.damage-selector > button { margin-top: 12px; }

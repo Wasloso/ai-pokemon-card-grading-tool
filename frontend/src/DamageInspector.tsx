@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { LENS_SIZE, lensSample, lensPosition } from './magnifierMath'
 import type { AnalysisReport, AnalysisTarget } from './api'
+import { artifactUrl } from './api'
 import { availableView, inspectRegion, inspectionUrl, REGION_LABELS, type DamageRegion, type DamageView } from './damageInspection'
 
 const VIEWS: { id: DamageView; label: string }[] = [
@@ -94,7 +95,7 @@ function CropImage({ url, alt }: { url: string; alt: string }) {
   </>
 }
 
-export default function DamageInspector({ target, report, revision, selected, onSelect, outerChanged, busy }: {
+export default function DamageInspector({ target, report, revision, selected, onSelect, outerChanged, busy, onEdit, editDisabled }: {
   target: AnalysisTarget
   report: AnalysisReport
   revision: number
@@ -102,6 +103,8 @@ export default function DamageInspector({ target, report, revision, selected, on
   onSelect: (region: DamageRegion) => void
   outerChanged: boolean
   busy: boolean
+  onEdit: () => void
+  editDisabled: boolean
 }) {
   const [preferred, setPreferred] = useState<DamageView>('original')
   const titleId = useId()
@@ -109,6 +112,7 @@ export default function DamageInspector({ target, report, revision, selected, on
   const view = availableView(inspection, preferred)
   const url = view ? inspectionUrl(target, inspection, view, revision) : null
   const item = inspection.measurement
+  const severity = (inspection.kind === 'corner' ? report.damage_severity?.corners : report.damage_severity?.edges)?.regions?.[selected]
   const ai = inspection.ai
   const label = REGION_LABELS[selected]
 
@@ -129,10 +133,14 @@ export default function DamageInspector({ target, report, revision, selected, on
           <dt>Status</dt><dd>{inspection.status.replaceAll('_', ' ')}</dd>
           <dt>Whitening</dt><dd>{percent(item?.whitening_ratio)}</dd>
           <dt>Candidate pixels</dt><dd>{item?.candidate_pixels ?? '—'}</dd>
+          <dt>Estimated whitening area</dt><dd>{typeof item?.damage_metrics?.damage_area_mm2 === 'number' ? `${item.damage_metrics.damage_area_mm2.toFixed(3)} mm²` : '—'}</dd>
+          <dt>Experimental severity</dt><dd>{typeof severity?.observed_label === 'string' ? severity.observed_label.replaceAll('_', ' ') : '—'}</dd>
           {inspection.kind === 'edge' && <><dt>Coverage</dt><dd>{percent(item?.coverage)}</dd></>}
           {typeof item?.segment_count === 'number' && <><dt>Measured segments</dt><dd>{item.measured_segments ?? '—'} / {item.segment_count}</dd></>}
           {inspection.kind === 'corner' && <><dt>AI prediction</dt><dd>{ai?.prediction ?? '—'}</dd><dt>AI P(worn)</dt><dd>{percent(ai?.worn_probability)}</dd></>}
         </dl>
+        <button type="button" disabled={editDisabled || busy || !inspection.paths.mask || !inspection.paths.original || item?.damage_metrics?.status !== 'measured' || report.geometry_status !== 'supported'} onClick={onEdit}>Edit damage mask</button>
+        {item?.measurement_source === 'manual' && <p className="footnote">Manually edited mask. <a href={artifactUrl(target, `${inspection.kind === 'corner' ? 'whitening' : 'edge_whitening'}/${selected}_automatic_mask.png`, revision)} target="_blank" rel="noreferrer">View automatic mask</a></p>}
         {inspection.reason && <p className="footnote">Reason: {inspection.reason.replaceAll('_', ' ')}</p>}
         {(item?.provisional || ai?.provisional || report.geometry_status !== 'supported') && <p className="review-note">Results require verification.</p>}
       </div>

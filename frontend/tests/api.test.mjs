@@ -618,3 +618,44 @@ test('paired upload accepts mixed TIFF and HEIC without client conversion', asyn
     return Response.json(pairedReport, { status: 201 })
   }), pairedReport)
 })
+
+import { decodeMask, encodeMask, paintMask } from '../src/damageMaskMath.ts'
+import { getDamageEditor, correctDamage } from '../src/api.ts'
+
+test('manual masks round trip with native row-major little-endian bit packing', () => {
+  const mask = Uint8Array.from([1, 0, 1, 0, 1, 0, 0, 1, 1])
+  assert.deepEqual(decodeMask(encodeMask(mask), mask.length), mask)
+  assert.equal(encodeMask(Uint8Array.from([1, 0, 1, 0, 1, 0])), 'FQ==')
+  assert.throws(() => decodeMask('/w==', 6), /padding/)
+  assert.throws(() => decodeMask('AA==', 9), /length/)
+})
+
+test('brush draws a continuous stroke only in the permitted band', () => {
+  const mask = new Uint8Array(50)
+  const allowed = new Uint8Array(50)
+  allowed.fill(1, 20, 30)
+  assert.equal(paintMask(mask, allowed, 10, 5, { x: 0, y: 2 }, { x: 9, y: 2 }, 1, 1), 10)
+  assert.deepEqual(mask, allowed)
+  assert.equal(paintMask(mask, allowed, 10, 5, { x: 0, y: 2 }, { x: 9, y: 2 }, 1, 0), -10)
+  assert.equal(mask.some(Boolean), false)
+})
+
+test('loads the editor for the requested side and validates response', async () => {
+  const data = {revision: 'original', width: 3, height: 2, mask: 'AA==', allowed: 'Pw=='}
+  const result = await getDamageEditor({id, side: 'back'}, 'left', undefined, async (path, opts) => {
+    assert.equal(path, `/api/analyses/${id}/damage/left?side=back`)
+    assert.equal(opts.cache, 'no-store')
+    return Response.json(data)
+  })
+  assert.deepEqual(result, data)
+  await assert.rejects(getDamageEditor(id, 'left', undefined, async () => Response.json({...data, width: 0})), /Invalid mask/)
+})
+
+test('manual mask save sends revision and packed mask and surfaces stale revision error', async () => {
+  await assert.rejects(correctDamage({id, side: 'back'}, 'left', 'original', 'AA==', undefined, async (path, opts) => {
+    assert.equal(path, `/api/analyses/${id}/damage/left?side=back`)
+    assert.equal(opts.method, 'PATCH')
+    assert.deepEqual(JSON.parse(opts.body), {revision:'original', mask:'AA=='})
+    return Response.json({detail:'Analysis changed; reopen the mask editor'}, {status:409})
+  }), /Analysis changed/)
+})

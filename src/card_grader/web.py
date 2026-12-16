@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile, status
-from pydantic import BaseModel, ConfigDict, FiniteFloat
+from pydantic import BaseModel, ConfigDict, FiniteFloat, Field
 
 if TYPE_CHECKING:
     from card_grader.analysis import WearPredictor
@@ -108,6 +108,12 @@ class GeometryCorrection(BaseModel):
 class CenteringCorrection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     preview_lines: tuple[FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat]
+
+
+class DamageCorrection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: str = Field(max_length=36)
+    mask: str = Field(max_length=666668)
 
 
 def _create_analysis(
@@ -265,6 +271,8 @@ _ARTIFACT_PATHS = frozenset(
         for name in _EDGES
         for suffix in ("", "_mask", "_preview")
     }
+    | {f"whitening/{name}_automatic_mask.png" for name in _CORNERS}
+    | {f"edge_whitening/{name}_automatic_mask.png" for name in _EDGES}
     | {
         f"damage_masks/{name}_{kind}.png"
         for name in _CORNERS
@@ -487,6 +495,72 @@ def _correct_analysis(
                 shutil.rmtree(revision)
             except OSError:
                 logger.exception("Could not clean failed correction (%s)", analysis_id)
+
+
+def _damage_snapshot(settings, analysis_id, name, side):
+    import numpy as np
+    from PIL import Image
+    from card_grader.manual_damage import restore_region, section_name
+
+    directory, session, results, report = _load_snapshot(settings, analysis_id, side)
+    try:
+        section = section_name(name)
+        crop_path = f"{name}.png" if name in _CORNERS else f"{section}/{name}.png"
+        mask_path = f"{section}/{name}_mask.png"
+        with Image.open(_stored_file(results / crop_path)) as image:
+            crop = np.asarray(image.convert("RGB"))
+        with Image.open(_stored_file(results / mask_path)) as image:
+            pixels = np.asarray(image.convert("L"))
+        if not np.all((pixels == 0) | (pixels == 255)):
+            raise ValueError("Invalid saved binary mask")
+        mask = pixels == 255
+        region = restore_region(report, name, crop, mask)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return directory, session, results, report, region, mask
+
+
+def _save_damage(settings, analysis_id, name, correction, side):
+    from PIL import Image
+    from card_grader.manual_damage import corrected_report, section_name, unpack_mask
+    from card_grader.whitening import draw_whitening
+    import numpy as np
+
+    directory, session, results, report, region, old = _damage_snapshot(settings, analysis_id, name, side)
+    if correction.revision != (session.get("active_revision") or "original"):
+        raise HTTPException(status_code=409, detail="Analysis changed; reopen the mask editor")
+    try:
+        new = unpack_mask(correction.mask, old.shape)
+        updated = corrected_report(report, name, region, old, new)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    revision = _new_revision(directory)
+    completed = False
+    try:
+        output = revision / "results"
+        _copy_artifacts(results, output)
+        for path in ("centering.png", "centering_preview.png"):
+            shutil.copyfile(_stored_file(results / path), output / path)
+        prefix = section_name(name)
+        mask_path = f"{prefix}/{name}_mask.png"
+        automatic = output / f"{prefix}/{name}_automatic_mask.png"
+        if not automatic.exists():
+            shutil.copyfile(_stored_file(results / mask_path), automatic)
+        Image.fromarray(new.astype(np.uint8) * 255).save(output / mask_path)
+        Image.fromarray(draw_whitening(region.crop.image, new)).save(output / f"{prefix}/{name}_preview.png")
+        (output / "report.json").write_text(json.dumps(updated, indent=2), encoding="utf-8")
+        response = AnalysisResponse(analysis_id=analysis_id, report=updated)
+        _activate_revision(directory, session, revision.name)
+        completed = True
+        return response
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Manual mask correction failed (%s)", analysis_id)
+        raise HTTPException(status_code=500, detail="Manual mask correction failed") from exc
+    finally:
+        if not completed:
+            shutil.rmtree(revision, ignore_errors=True)
 
 
 def _reset_analysis(
@@ -723,6 +797,34 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     ) -> AnalysisResponse:
         with correction_lock:
             result = _correct_analysis(settings, analysis_id, correction, side=side)
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @app.get("/api/analyses/{analysis_id}/damage/{region}", tags=["analyses"])
+    def get_damage_editor(analysis_id: str, region: str, response: Response, side: CardSide | None = None):
+        import numpy as np
+        from PIL import Image
+        from card_grader.manual_damage import pack_mask, section_name
+        with correction_lock:
+            _, session, results, _, damage, mask = _damage_snapshot(settings, analysis_id, region, side)
+            result = dict(revision=session.get("active_revision") or "original", width=mask.shape[1],
+                          height=mask.shape[0], mask=pack_mask(mask), allowed=pack_mask(damage.analysis_mask))
+            automatic = results / f"{section_name(region)}/{region}_automatic_mask.png"
+            if automatic.exists() or automatic.is_symlink():
+                with Image.open(_stored_file(automatic)) as image:
+                    pixels = np.asarray(image.convert("L"))
+                if (pixels.shape != mask.shape or not np.all((pixels == 0) | (pixels == 255))
+                        or np.any((pixels == 255) & ~damage.analysis_mask)):
+                    raise HTTPException(status_code=500, detail="Stored automatic mask is invalid")
+                result["automatic"] = pack_mask(pixels == 255)
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @app.patch("/api/analyses/{analysis_id}/damage/{region}", response_model=AnalysisResponse, tags=["analyses"])
+    def correct_damage(analysis_id: str, region: str, correction: DamageCorrection, response: Response,
+                       side: CardSide | None = None):
+        with correction_lock:
+            result = _save_damage(settings, analysis_id, region, correction, side)
         response.headers["Cache-Control"] = "no-store"
         return result
 

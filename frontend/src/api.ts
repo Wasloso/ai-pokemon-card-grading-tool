@@ -83,6 +83,9 @@ export interface Measurement {
   reason?: string | null
   analysis_pixels?: number
   evaluated_pixels?: number
+  measurement_source?: string
+  damage_metrics?: { status: string; damage_area_mm2?: number | null; coverage?: number | null }
+  manual_edit?: { automatic_mask: string }
   segment_count?: number
   measured_segments?: number
 }
@@ -110,6 +113,10 @@ export interface AnalysisReport {
   whitening?: ConditionReport
   edge_whitening?: ConditionReport
   corner_wear?: ConditionReport
+  damage_severity?: {
+    corners?: { regions?: Record<string, { observed_level?: number | null; observed_label?: string | null }> }
+    edges?: { regions?: Record<string, { observed_level?: number | null; observed_label?: string | null }> }
+  }
 }
 
 export interface AnalysisResponse {
@@ -245,7 +252,7 @@ export function artifactUrl(target: AnalysisTarget, path: string, revision?: num
 
 
 async function changeAnalysis(
-  target: AnalysisTarget, action: 'geometry' | 'centering' | 'reset',
+  target: AnalysisTarget, action: 'geometry' | 'centering' | 'reset' | `damage/${import('./damageInspection.ts').DamageRegion}`,
   payload: object | undefined, signal?: AbortSignal, fetcher: typeof fetch = fetch,
 ): Promise<AnalysisResponse> {
   const { id, side } = typeof target === 'string' ? { id: target, side: undefined } : target
@@ -336,4 +343,31 @@ export async function deleteSession(id: string, signal?: AbortSignal, fetcher: t
 // Export the saved report, including fields not displayed in the UI.
 export function sessionReportJson(result: SavedAnalysis): string {
   return JSON.stringify(result, null, 2) + '\n'
+}
+
+export interface DamageEditorState {
+  revision: string
+  width: number
+  height: number
+  mask: string
+  allowed: string
+  automatic?: string
+}
+
+export async function getDamageEditor(target: AnalysisTarget, region: import('./damageInspection.ts').DamageRegion, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<DamageEditorState> {
+  const { id, side } = typeof target === 'string' ? { id: target, side: undefined } : target
+  if (!UUID.test(id)) throw new Error('Invalid analysis ID')
+  const path = analysisUrl(id, side, `/damage/${region}`)
+  const response = await fetcher(path, { signal, cache: 'no-store' })
+  const data: unknown = await response.json().catch(() => null)
+  if (!response.ok) throw new Error(isRecord(data) && typeof data.detail === 'string' ? data.detail : `Could not open mask (HTTP ${response.status})`)
+  if (!isRecord(data) || typeof data.revision !== 'string' || (data.revision !== 'original' && !UUID.test(data.revision)) ||
+      typeof data.width !== 'number' || typeof data.height !== 'number' || !Number.isInteger(data.width) || !Number.isInteger(data.height) ||
+      data.width < 1 || data.height < 1 || data.width * data.height > 4_000_000 ||
+      typeof data.mask !== 'string' || typeof data.allowed !== 'string' || (data.automatic !== undefined && typeof data.automatic !== 'string')) throw new Error('Invalid mask editor response')
+  return { revision: data.revision, width: data.width, height: data.height, mask: data.mask, allowed: data.allowed, ...(typeof data.automatic === 'string' ? { automatic: data.automatic } : {}) }
+}
+
+export function correctDamage(target: AnalysisTarget, region: import('./damageInspection.ts').DamageRegion, revision: string, mask: string, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
+  return changeAnalysis(target, `damage/${region}`, { revision, mask }, signal, fetcher)
 }

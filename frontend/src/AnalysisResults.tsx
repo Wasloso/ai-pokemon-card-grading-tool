@@ -3,6 +3,8 @@ import { artifactUrl, correctGeometry, correctCentering, resetAnalysis, type Ana
 import BorderEditor from './BorderEditor'
 import GradeEstimates from './GradeEstimates'
 import DamageInspector from './DamageInspector'
+import DamageMaskEditor from './DamageMaskEditor'
+import { inspectRegion } from './damageInspection'
 import { CORNER_NAMES, EDGE_NAMES, type DamageRegion } from './damageInspection'
 import { centeringRatios, initialCorners, initialLines, reprojectLines, sameCorners, sameLines, type Corners, type Lines } from './borderMath'
 
@@ -90,6 +92,7 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
   const [selectedRegion, setSelectedRegion] = useState<DamageRegion>('top_left')
   const damageRef = useRef<HTMLDivElement>(null)
   const [busy, setBusy] = useState(false)
+  const [editing, setEditing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const request = useRef<AbortController | null>(null)
   useEffect(() => () => request.current?.abort(), [])
@@ -111,6 +114,7 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
   }
 
   function inspect(region: DamageRegion) {
+    if (editing) return
     setSelectedRegion(region)
     damageRef.current?.scrollIntoView({ block: 'start' })
     damageRef.current?.focus({ preventScroll: true })
@@ -123,7 +127,9 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
   }
 
   async function save(reset = false) {
-    if (!ready || request.current || (!reset && (!dirty || (innerChanged && !projected)))) return
+    if (editing || !ready || request.current || (!reset && (!dirty || (innerChanged && !projected)))) return
+    const manual = [report.whitening, report.edge_whitening].some(section => Object.values(section?.regions ?? {}).some(item => item.measurement_source === 'manual'))
+    if ((outerChanged || reset) && manual && !window.confirm('This operation replaces the active manual damage masks. Continue?')) return
     const controller = new AbortController()
     request.current = controller
     setBusy(true)
@@ -181,12 +187,12 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
       <div className="results-grid">
         <div className="result-image-column">
           <div className="editor-actions">
-            <button type="button" className="primary-button" disabled={!ready || busy || !dirty || (innerChanged && !projected)} onClick={() => void save()}>{busy ? 'Updating…' : 'Apply changes'}</button>
-            <button type="button" disabled={busy || !dirty} onClick={discard}>Discard edits</button>
-            <button type="button" disabled={!ready || busy} onClick={() => void save(true)}>Reset analysis</button>
+            <button type="button" className="primary-button" disabled={!ready || busy || editing || !dirty || (innerChanged && !projected)} onClick={() => void save()}>{busy ? 'Updating…' : 'Apply changes'}</button>
+            <button type="button" disabled={busy || editing || !dirty} onClick={discard}>Discard edits</button>
+            <button type="button" disabled={!ready || busy || editing} onClick={() => void save(true)}>Reset analysis</button>
           </div>
           <BorderEditor key={revision} target={target} padding={p} revision={revision} corners={corners} lines={lines}
-            busy={busy} disabled={!ready} estimated={starting.estimated} onCorners={setCorners} onLines={setLines} />
+            busy={busy || editing} disabled={!ready} estimated={starting.estimated} onCorners={setCorners} onLines={setLines} />
           {error && <p role="alert" className="error">{error}</p>}
           {busy && <p role="status" className="footnote">Updating analysis…</p>}
           {!projected && dirty && <p className="review-note">Inner guides must fit inside the outer outline for a valid live measurement.</p>}
@@ -211,7 +217,12 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
         </div>
       </div>
       <div ref={damageRef} tabIndex={-1} className="damage-anchor">
-        <DamageInspector target={target} report={report} revision={revision} selected={selectedRegion} onSelect={setSelectedRegion} outerChanged={outerChanged} busy={busy} />
+        {editing ? <DamageMaskEditor target={target} region={selectedRegion}
+          originalUrl={artifactUrl(target, inspectRegion(report, selectedRegion).paths.original!, revision)}
+          onCancel={() => { setEditing(false); onBusyChange(false) }}
+          onSaved={updated => { accept(updated); setEditing(false); onBusyChange(false) }} /> :
+          <DamageInspector target={target} report={report} revision={revision} selected={selectedRegion} onSelect={setSelectedRegion} outerChanged={outerChanged} busy={busy}
+            editDisabled={!ready || dirty} onEdit={() => { setEditing(true); onBusyChange(true) }} />}
       </div>
       <p className="footnote">* Requires review. Whitening is a share of analyzed pixels, not a condition grade. AI scores are uncalibrated estimates of corner wear, not whitening measurements.</p>
       {!paired && <>
