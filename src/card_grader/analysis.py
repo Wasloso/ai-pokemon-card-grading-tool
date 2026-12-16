@@ -19,7 +19,14 @@ from card_grader.capture_quality import assess_capture_quality
 from card_grader.damage_regions import extract_damage_regions
 from card_grader.edge_regions import extract_edge_regions
 from card_grader.edge_whitening import detect_edge_whitening
-from card_grader.whitening import WHITENING_PROFILES, detect_corner_whitening, draw_whitening, is_near_grayscale
+from card_grader.whitening import (
+    WHITENING_PROFILES,
+    CornerWhiteningVersion,
+    corner_whitening_method,
+    detect_corner_whitening,
+    draw_whitening,
+    is_near_grayscale,
+)
 from card_grader.manual_geometry import corners_from_preview
 
 # The optional corner wear predictor could not load or predict
@@ -138,7 +145,10 @@ def analyze_card(
     wear_model: Path | None = None,
     wear_device: str = "auto",
     predictor: WearPredictor | None = None,
+    corner_whitening_version: CornerWhiteningVersion = "v2",
 ) -> dict:
+    if corner_whitening_version not in ("v1", "v2"):
+        raise ValueError("Unsupported corner whitening version")
     if side not in (None, "front", "back"):
         raise ValueError("Invalid card side")
     if (preview_corners is None) != (geometry_report is None):
@@ -362,11 +372,7 @@ def analyze_card(
         profile = WHITENING_PROFILES.get(layout)
 
         whitening = {
-            "method": (
-                profile.method
-                if profile
-                else "corner_whitening_v1"
-            ),
+            "method": corner_whitening_method(layout, corner_whitening_version),
             "calibrated": False,
             "status": "unsupported_layout",
             "reason": "supported_border_required",
@@ -386,7 +392,7 @@ def analyze_card(
             output_dir.mkdir()
 
             for name, region in damage_regions.items():
-                result = detect_corner_whitening(region, layout=layout)
+                result = detect_corner_whitening(region, layout=layout, version=corner_whitening_version)
 
                 entry = dict(result.metrics)
 

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 import math
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -63,11 +64,114 @@ def _mad(values: np.ndarray) -> float:
     return float(np.median(np.abs(values - np.median(values))))
 
 
+CornerWhiteningVersion = Literal["v1", "v2"]
+
+
+def corner_whitening_method(layout: str, version: CornerWhiteningVersion) -> str:
+    profile = WHITENING_PROFILES.get(layout)
+    method = profile.method if profile else "corner_whitening_v1"
+    return method if version == "v1" else method.removesuffix("_v1") + "_v2"
+
+
+def _local_stats(
+    values: np.ndarray, valid: np.ndarray, radius: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Estimate local reference using only real, eligible card pixels."""
+    ksize = (2 * radius + 1, 2 * radius + 1)
+    weights = valid.astype(np.float32)
+    support = cv2.boxFilter(weights, -1, ksize, borderType=cv2.BORDER_CONSTANT)
+    denominator = np.maximum(support, 1e-6)
+    mean = cv2.boxFilter(values * weights, -1, ksize,
+                         borderType=cv2.BORDER_CONSTANT) / denominator
+    second = cv2.boxFilter(values * values * weights, -1, ksize,
+                           borderType=cv2.BORDER_CONSTANT) / denominator
+    return mean, np.sqrt(np.maximum(second - mean * mean, 0)), support
+
+
+def _components(raw: np.ndarray, minimum: int) -> np.ndarray:
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        raw.astype(np.uint8), connectivity=8
+    )
+    keep = np.zeros(count, dtype=bool)
+    keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= minimum
+    return keep[labels]
+
+
+def _sensitive_candidates(
+    region: DamageRegion, profile: WhiteningProfile, lightness: np.ndarray,
+    saturation: np.ndarray, usable: np.ndarray, raw: np.ndarray, base: np.ndarray,
+    explicit_min_area: int | None,
+) -> tuple[np.ndarray, np.ndarray, str]:
+    empty = np.zeros(base.shape, dtype=bool)
+    if profile.layout == "silver":
+        return empty, empty, "legacy_silver"
+
+    analysis = region.analysis_mask & region.card_mask
+    fitted = (region.boundary_fit or {}).get("status") == "fitted"
+    # Without a verified outline, do not relax thresholds in the uncertain fringe.
+    outside = region.roi_mask & ~region.card_mask
+    # A bright background mixed into edge pixels is indistinguishable from
+    # subtle whitening in a single photo. Keep V1 at this uncertain fringe.
+    non_bright_background = (np.count_nonzero(outside) >= 32
+                       and float(np.median(lightness[outside])) < 70.)
+    full_band = fitted and non_bright_background
+    eligible = analysis if full_band else analysis & ~region.boundary_mask
+    # Scale the local window with the native crop. The usual crop covers
+    # about 112 normalized units plus padding. This avoids
+    # using the same fixed pixel window at very different resolutions.
+    radius = max(8, round(min(base.shape) * 0.18))
+    local_l, noise_l, support = _local_stats(lightness, usable, radius)
+    local_s, noise_s, _ = _local_stats(saturation, usable, radius)
+    dl, ds = lightness - local_l, local_s - saturation
+    supported = support >= 0.035
+    # Absolute floors prevent relaxing the detector on perfectly uniform cards.
+    l_floor, s_floor = (7., 15.) if profile.layout == "blue" else (4., 25.)
+    weak = (eligible & supported
+            & (dl >= np.maximum(l_floor, 1.8 * noise_l))
+            & (ds >= np.maximum(s_floor, 1.8 * noise_s))
+            & (saturation <= min(170, profile.max_candidate_saturation + 45)))
+
+    # Grow only from accepted V1 components and only over connected weak pixels.
+    # Bound the growth in source pixels (roughly four normalized card pixels).
+    steps = max(1, round(min(base.shape) * 0.035))
+    grown = base.copy()
+    kernel = np.ones((3, 3), dtype=np.uint8)
+    for _ in range(steps):
+        neighbors = cv2.dilate(grown.astype(np.uint8), kernel).astype(bool)
+        updated = grown | (neighbors & weak)
+        if np.array_equal(updated, grown):
+            break
+        grown = updated
+    expansion = grown & ~base
+
+    # Independent micro defects need both local reference contrast and a
+    # localized change relative to nearby card pixels (not the background).
+    # A two-pixel minimum suppresses isolated one-pixel sensor noise.
+    nearby = (analysis | usable) & region.card_mask & ~raw
+    fine_radius = max(3, round(min(base.shape) * 0.045))
+    nearby_l, _, near_support = _local_stats(lightness, nearby, fine_radius)
+    nearby_s, _, _ = _local_stats(saturation, nearby, fine_radius)
+    micro_raw = (eligible & supported & (near_support >= 0.15)
+                 & (dl >= np.maximum(l_floor + 3., 2.5 * noise_l))
+                 & (ds >= np.maximum(s_floor + 5., 2.5 * noise_s))
+                 & (lightness - nearby_l >= l_floor)
+                 & (nearby_s - saturation >= s_floor)
+                 & (saturation <= min(155, profile.max_candidate_saturation + 30)))
+    minimum = max(2, explicit_min_area or 2)
+    micro = _components(micro_raw, minimum) & ~grown
+    micro = _components(micro, minimum)
+    return expansion, micro, "full_band" if full_band else "interior_only"
+
+
 def detect_corner_whitening(
-    region: DamageRegion, *, layout: str = "blue", min_component_area: int | None = None
+    region: DamageRegion, *, layout: str = "blue", min_component_area: int | None = None,
+    version: CornerWhiteningVersion = "v1",
 ) -> WhiteningResult:
+    """Use V1 by default for legacy callers, including edge segments."""
+    if version not in ("v1", "v2"):
+        raise ValueError("Unsupported corner whitening version")
     if min_component_area is not None and min_component_area < 1:
-        raise ValueError("Minimium component area must be positive")
+        raise ValueError("Minimum component area must be positive")
 
     if layout not in WHITENING_PROFILES:
         raise ValueError(f"Unsupported whitening layout: {layout}")
@@ -87,6 +191,8 @@ def detect_corner_whitening(
             "component_count": None, "largest_component_area": None,
             "boundary_candidate_ratio": None,
         }
+        if version == "v2":
+            metrics["detector_version"] = version
         if layout != "blue":
             metrics["reference_layout"] = layout
         if profile.always_provisional:
@@ -142,7 +248,19 @@ def detect_corner_whitening(
     keep = np.zeros(count, dtype=bool)
     keep[1:] = sizes >= min_area
     mask = keep[labels]
-    selected = sizes[keep[1:]]
+    if version == "v2":
+        base = mask.copy()
+        expansion, micro, boundary_policy = _sensitive_candidates(
+            region, profile, lightness, saturation, usable, raw, base,
+            min_component_area,
+        )
+        mask = base | expansion | micro
+        _, _, final_stats, _ = cv2.connectedComponentsWithStats(
+            mask.astype(np.uint8), connectivity=8
+        )
+        selected = final_stats[1:, cv2.CC_STAT_AREA]
+    else:
+        selected = sizes[keep[1:]]
     pixels = int(mask.sum())
     boundary_pixels = int((mask & region.boundary_mask).sum())
     metrics = {
@@ -166,11 +284,30 @@ def detect_corner_whitening(
         "mean_saturation_difference": float(np.mean(ref_s - saturation[mask])) if pixels else None,
     }
 
+    if version == "v2":
+        metrics.update(
+            detector_version=version,
+            sensitive_boundary_policy=boundary_policy,
+            micro_min_component_area=(None if layout == "silver" else max(2, min_component_area or 2)),
+            sensitivity_mode="conservative_silver" if layout == "silver" else "local_hysteresis_micro",
+            baseline_candidate_pixels=int(base.sum()),
+            expanded_candidate_pixels=int(expansion.sum()),
+            micro_candidate_pixels=int(micro.sum()),
+        )
+        reasons = []
+        if expansion.any() or micro.any():
+            reasons.append("experimental_sensitive_candidates")
+        if boundary_policy == "interior_only":
+            reasons.append("sensitive_boundary_limited")
+        if reasons:
+            metrics["review_reasons"] = reasons
+            metrics["provisional"] = True
+
     # Keep the existing blue report schema, front results carry their profile
     if layout != "blue":
         metrics["reference_layout"] = layout
     if profile.always_provisional:
-        metrics["review_reasons"] = ["silver_reflection_ambiguity"]
+        metrics.setdefault("review_reasons", []).append("silver_reflection_ambiguity")
         metrics["provisional"] = True
     return WhiteningResult(mask, metrics)
 

@@ -92,7 +92,7 @@ def test_cli_front_profile(tmp_path, layout):
     image, _ = front_card(layout)
     image[60:65, 140:147] = 245
     report, out = run_cli(tmp_path, image)
-    assert report["method"] == f"{layout}_front_whitening_v1"
+    assert report["method"] == f"{layout}_front_whitening_v2"
     assert report["status"] == "measured"
     assert report["calibrated"] is False
     top = report["regions"]["top_left"]
@@ -113,3 +113,4 @@ def test_cli_monochrome_not_silver(tmp_path):
     assert report["reason"] == "monochrome_card_image"
     assert report["regions"] == {}
     assert not (out / "whitening").exists()
+    
