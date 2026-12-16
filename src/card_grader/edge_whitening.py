@@ -279,4 +279,4 @@ def detect_edge_whitening(
             reasons.append("sensitive_boundary_limited")
         if any(p == "unavailable" for p in policies.values()):
             reasons.append("sensitive_context_unavailable")
-    return WhiteningResult(mask, metrics)
+    return WhiteningResult(mask, metrics, measured)

@@ -17,6 +17,7 @@ from card_grader.centering import draw_centering, measure_centering, measure_fro
 from card_grader.card_layout import classify_layout
 from card_grader.capture_quality import assess_capture_quality
 from card_grader.damage_regions import extract_damage_regions
+from card_grader.damage_metrics import measure_damage, summarize_damage
 from card_grader.edge_regions import extract_edge_regions
 from card_grader.edge_whitening import EdgeWhiteningVersion, detect_edge_whitening
 from card_grader.whitening import (
@@ -52,6 +53,8 @@ def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_stat
         "regions": {},
     }
 
+    report["damage_metrics"] = summarize_damage(report["regions"], kind="edge")
+
     if (side, layout) not in {
         ("back", "blue"),
         ("front", "yellow"),
@@ -74,6 +77,11 @@ def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_stat
         )
 
         entry = dict(result.metrics)
+        assert result.evaluated_mask is not None
+        entry["damage_metrics"] = measure_damage(
+            region, result.mask, result.evaluated_mask, matrix, name,
+            geometry_status=geometry_status,
+        )
 
         crop_path = directory / f"{name}.png"
 
@@ -125,6 +133,7 @@ def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_stat
         measured_segments=sum(e["measured_segments"] for e in entries)
     )
 
+    report["damage_metrics"] = summarize_damage(report["regions"], kind="edge")
     return report
 
 # Analyze an image, export artifacts to a new directory and return report JSON
@@ -399,6 +408,11 @@ def analyze_card(
 
                 entry = dict(result.metrics)
 
+                entry["damage_metrics"] = measure_damage(
+                    region, result.mask,
+                    region.analysis_mask if entry["status"] == "measured" else np.zeros_like(region.analysis_mask),
+                    matrix, name, geometry_status=edge_quality["status"],
+                )
                 entry["boundary_fit"] = region.boundary_fit
                 reasons = list(entry.get("review_reasons", []))
 
@@ -425,6 +439,7 @@ def analyze_card(
                 whitening["regions"][name] = entry
             measured = sum(entry["status"] == "measured" for entry in whitening["regions"].values())
             whitening["status"] = "measured" if measured == 4 else "partial" if measured else "unavailable"
+        whitening["damage_metrics"] = summarize_damage(whitening["regions"], kind="corner")
         report["whitening"] = whitening
 
     if edge_whitening:

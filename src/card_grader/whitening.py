@@ -58,6 +58,7 @@ def is_near_grayscale(image: np.ndarray) -> bool:
 class WhiteningResult:
     mask: np.ndarray
     metrics: dict
+    evaluated_mask: np.ndarray | None = None
 
 
 def _mad(values: np.ndarray) -> float:
