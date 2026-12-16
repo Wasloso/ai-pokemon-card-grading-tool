@@ -2,6 +2,7 @@ import math
 
 import numpy as np
 
+from card_grader.card_boundary import fit_edge_boundary
 from card_grader.damage_regions import DamageRegion
 from card_grader.regions import CornerRegion
 
@@ -34,7 +35,7 @@ def _project_bounds(inverse, box, image_shape):
 
 
 def _edge_mask(crop, matrix, name, width, height, size, margin,
-               edge_band, reference_depth, uncertainty):
+               edge_band, reference_depth, uncertainty, fit=None):
     left, top, right, bottom = crop.bounds
     y, x = np.ogrid[top:bottom, left:right]
     denominator = matrix[2, 0] * x + matrix[2, 1] * y + matrix[2, 2]
@@ -58,12 +59,18 @@ def _edge_mask(crop, matrix, name, width, height, size, margin,
         & (s > size + _EPS) & (s < length - size - _EPS)
         & (d >= -margin - _EPS) & (d <= reference_depth + _EPS)
     )
+    offset = fit.offset if fit is not None else 0.
+    # Keep nominal region partition, shift only the signed boundary distance
+    d = d - offset
     card = roi & (d >= -_EPS)
     analysis = card & (d <= edge_band + _EPS)
-    reference = card & (d > edge_band + _EPS)
+    reference = card & (d > edge_band + _EPS) & (d <= reference_depth + _EPS)
     boundary = roi & (np.abs(d) <= uncertainty + _EPS)
 
-    return DamageRegion(crop, roi, card, analysis, reference, boundary)
+    return DamageRegion(crop, roi, card, analysis, reference, boundary, {
+        "status": "fitted" if fit is not None else "nominal_fallback",
+        "offset": float(offset), "coverage": fit.coverage if fit is not None else 0.,
+    })
 
 
 def extract_edge_regions(image: np.ndarray, matrix: np.ndarray, width: int = 630, height: int = 880, size: int = 100,
@@ -111,5 +118,6 @@ def extract_edge_regions(image: np.ndarray, matrix: np.ndarray, width: int = 630
         regions[name] = _edge_mask(
             crop, matrix, name, width, height, size, margin,
             edge_band, reference_depth, uncertainty,
+            fit_edge_boundary(image, matrix, name, width, height, size),
         )
     return regions

@@ -120,6 +120,8 @@ def detect_edge_whitening(
     coverage = evaluated / area if area else 0.0
     status = "unavailable" if not evaluated else "measured" if evaluated == area else "partial"
     reasons = ["edge_detector_not_validated"]
+    if region.boundary_fit is not None and region.boundary_fit["status"] != "fitted":
+        reasons.append("card_boundary_fit_unverified")
     if geometry_status != "supported":
         reasons.append("outer_geometry_needs_review")
     if region.crop.clipped:

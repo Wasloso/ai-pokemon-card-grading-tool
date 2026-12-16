@@ -76,6 +76,7 @@ def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_stat
             file=crop_path.relative_to(output).as_posix(),
             bounds=region.crop.bounds,
             clipped=region.crop.clipped,
+            boundary_fit=region.boundary_fit,
         )
 
         if entry["status"] != "unavailable":
@@ -332,7 +333,7 @@ def analyze_card(
         mask_dir.mkdir()
 
         report["damage_regions"] = {
-            "method": "nominal_rounded_corner_v1",
+            "method": "adaptive_rounded_corner_v2",
             "distance_units": "normalized_card_pixels",
             "geometry_status": edge_quality["status"],
             "radius": 25.0,
@@ -354,7 +355,7 @@ def analyze_card(
 
                 files[kind] = path.relative_to(output).as_posix()
 
-            report["damage_regions"]["regions"][name] = { "masks": files }
+            report["damage_regions"]["regions"][name] = { "masks": files, "boundary_fit": region.boundary_fit }
 
     if whitening_enabled:
         layout = layout_assessment["candidate"]
@@ -389,7 +390,11 @@ def analyze_card(
 
                 entry = dict(result.metrics)
 
+                entry["boundary_fit"] = region.boundary_fit
                 reasons = list(entry.get("review_reasons", []))
+
+                if region.boundary_fit["status"] != "fitted":
+                    reasons.append("card_boundary_fit_unverified")
 
                 if edge_quality["status"] != "supported":
                     reasons.append("outer_geometry_needs_review")

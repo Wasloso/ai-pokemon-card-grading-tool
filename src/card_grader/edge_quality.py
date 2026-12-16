@@ -179,6 +179,11 @@ def assess_edge_quality(
         coverage = float(good.mean())
         reasons = []
 
+        center = len(offsets) // 2
+        source_boundary_coverage = float(valid_samples[:, center - 2:center + 3].all(axis=1).mean())
+        if source_boundary_coverage < MIN_COVERAGE:
+            reasons.append("source_boundary_unverified")
+
         if coverage < MIN_COVERAGE:
             reasons.append("low_edge_coverage")
 
@@ -259,6 +264,7 @@ def assess_edge_quality(
         sides[name] = {
             "status": "needs_review" if reasons else "supported",
             "coverage": coverage,
+            "source_boundary_coverage": source_boundary_coverage,
             "median_contrast_lab": (
                 float(np.median(contrast[usable]))
                 if usable.any()

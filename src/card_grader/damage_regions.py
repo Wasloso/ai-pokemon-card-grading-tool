@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from card_grader.card_boundary import fit_corner_boundary
 from card_grader.regions import CornerRegion, extract_corner_regions
 
 @dataclass(frozen=True)
@@ -12,10 +13,11 @@ class DamageRegion:
     analysis_mask: np.ndarray
     reference_mask: np.ndarray
     boundary_mask: np.ndarray
+    boundary_fit: dict | None = None
 
 def _corner_mask(crop: CornerRegion, matrix: np.ndarray, name: str, width: int, height: int,
                  size: int, margin: int, radius: float, edge_band: float, reference_depth: float,
-                 uncertainty: float) -> DamageRegion:
+                 uncertainty: float, fit=None) -> DamageRegion:
     left, top, right, bottom = crop.bounds
     y, x = np.ogrid[top:bottom, left:right]
     denominator = matrix[2, 0] * x + matrix[2, 1] * y + matrix[2, 2]
@@ -36,17 +38,23 @@ def _corner_mask(crop: CornerRegion, matrix: np.ndarray, name: str, width: int, 
         & (v >= -margin - eps) & (v <= size + eps)
     )
 
-    qx, qy = radius - u, radius - v
-    distance = radius - (
+    offset_u, offset_v, fitted_radius, coverage = fit if fit is not None else (0., 0., radius, 0.)
+    qx, qy = fitted_radius - (u - offset_u), fitted_radius - (v - offset_v)
+    distance = fitted_radius - (
         np.hypot(np.maximum(qx, 0), np.maximum(qy, 0)) + np.minimum(np.maximum(qx, qy), 0)
     )
 
-    card = roi & (distance >= -eps)
+    arc_guard = np.where((qx > 0) & (qy > 0), 0.4, 0.) if fit is not None else 0.
+    card = roi & (distance >= arc_guard - eps)
     analysis = card & (distance <= edge_band + eps)
     reference = card & (distance > edge_band + eps) & (distance <= reference_depth + eps)
     boundary = roi & (np.abs(distance) <= uncertainty + eps)
 
-    return DamageRegion(crop, roi, card, analysis, reference, boundary)
+    return DamageRegion(crop, roi, card, analysis, reference, boundary, {
+        "status": "fitted" if fit is not None else "nominal_fallback",
+        "radius": float(fitted_radius), "offset_u": float(offset_u),
+        "offset_v": float(offset_v), "coverage": float(coverage),
+    })
 
 def extract_damage_regions(image: np.ndarray, matrix: np.ndarray, width: int = 630, height: int = 880,
                            size: int = 100, margin: int = 12, *, radius: float = 25.0, edge_band: float = 12.0,
@@ -76,7 +84,8 @@ def extract_damage_regions(image: np.ndarray, matrix: np.ndarray, width: int = 6
     return {
         name: _corner_mask(
             crop, matrix, name, width, height, size, margin,
-            radius, edge_band, reference_depth, uncertainty
+            radius, edge_band, reference_depth, uncertainty,
+            fit_corner_boundary(image, matrix, name, width, height, size, radius),
         )
 
         for name, crop in crops.items()
