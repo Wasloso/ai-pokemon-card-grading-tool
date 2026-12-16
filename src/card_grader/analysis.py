@@ -18,6 +18,7 @@ from card_grader.card_layout import classify_layout
 from card_grader.capture_quality import assess_capture_quality
 from card_grader.damage_regions import extract_damage_regions
 from card_grader.damage_metrics import measure_damage, summarize_damage
+from card_grader.damage_severity import assess_damage_severity
 from card_grader.edge_regions import extract_edge_regions
 from card_grader.edge_whitening import EdgeWhiteningVersion, detect_edge_whitening
 from card_grader.whitening import (
@@ -456,6 +457,10 @@ def analyze_card(
 
     if corner_wear is not None:
         report["corner_wear"] = corner_wear
+
+    # Interpret candidate measurements separately from detection and AI
+    if whitening_enabled or edge_whitening or corner_wear is not None:
+        report["damage_severity"] = assess_damage_severity(report)
 
     serialized = json.dumps(report, indent=2)
     (output / "report.json").write_text(serialized, encoding="utf-8")

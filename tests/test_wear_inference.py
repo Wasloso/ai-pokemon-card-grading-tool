@@ -135,6 +135,10 @@ def test_cli_integration(model_dir, tmp_path, side):
     original = json.loads((baseline / "report.json").read_text())
     actual = json.loads((output / "report.json").read_text())
     wear = actual.pop("corner_wear")
+    # AI evidence is separate and must not change the whitening severity.
+    ai_comparison = actual["damage_severity"].pop("ai_comparison")
+    original["damage_severity"].pop("ai_comparison")
+    assert ai_comparison["changes_severity"] is False
     assert actual == original
     assert set(wear["regions"]) == set(wear_inference.CORNER_NAMES)
     assert wear["geometry_status"] == original["edge_quality"]["status"]

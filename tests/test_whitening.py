@@ -88,6 +88,9 @@ def test_cli_optional_analysis(tmp_path):
     before = json.loads((normal / 'report.json').read_text())
     after = json.loads((wear / 'report.json').read_text())
     report = after.pop('whitening')
+    severity = after.pop('damage_severity')
+    assert severity['corners']['worst_observed_level'] > 0
+    assert severity['edges']['status'] == 'unavailable'
     assert before == after
     assert report['status'] == 'measured'
     assert report['calibrated'] is False

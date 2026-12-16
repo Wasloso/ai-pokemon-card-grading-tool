@@ -66,6 +66,9 @@ def test_combined_preserves_existing_report_and_files(tmp_path):
     assert "edge_whitening" not in baseline
     assert not (base / "edge_whitening").exists()
     actual.pop("edge_whitening")
+    # The new edge summary is the only additional severity information.
+    actual["damage_severity"].pop("edges")
+    baseline["damage_severity"].pop("edges")
     assert actual == baseline
     for p in base.rglob("*.png"):
         assert p.read_bytes() == (out / p.relative_to(base)).read_bytes()
