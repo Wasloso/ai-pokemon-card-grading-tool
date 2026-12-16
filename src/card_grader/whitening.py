@@ -101,6 +101,7 @@ def _sensitive_candidates(
     region: DamageRegion, profile: WhiteningProfile, lightness: np.ndarray,
     saturation: np.ndarray, usable: np.ndarray, raw: np.ndarray, base: np.ndarray,
     explicit_min_area: int | None,
+    *, source_scale: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, str]:
     empty = np.zeros(base.shape, dtype=bool)
     if profile.layout == "silver":
@@ -119,7 +120,10 @@ def _sensitive_candidates(
     # Scale the local window with the native crop. The usual crop covers
     # about 112 normalized units plus padding. This avoids
     # using the same fixed pixel window at very different resolutions.
-    radius = max(8, round(min(base.shape) * 0.18))
+    # Straight-edge windows use the local homography scale instead.
+    radius = max(8, round(
+        min(base.shape) * 0.18 if source_scale is None else 20. * source_scale
+    ))
     local_l, noise_l, support = _local_stats(lightness, usable, radius)
     local_s, noise_s, _ = _local_stats(saturation, usable, radius)
     dl, ds = lightness - local_l, local_s - saturation
@@ -133,7 +137,9 @@ def _sensitive_candidates(
 
     # Grow only from accepted V1 components and only over connected weak pixels.
     # Bound the growth in source pixels (roughly four normalized card pixels).
-    steps = max(1, round(min(base.shape) * 0.035))
+    steps = max(1, round(
+        min(base.shape) * 0.035 if source_scale is None else 4. * source_scale
+    ))
     grown = base.copy()
     kernel = np.ones((3, 3), dtype=np.uint8)
     for _ in range(steps):
@@ -148,7 +154,9 @@ def _sensitive_candidates(
     # localized change relative to nearby card pixels (not the background).
     # A two-pixel minimum suppresses isolated one-pixel sensor noise.
     nearby = (analysis | usable) & region.card_mask & ~raw
-    fine_radius = max(3, round(min(base.shape) * 0.045))
+    fine_radius = max(3, round(
+        min(base.shape) * 0.045 if source_scale is None else 5. * source_scale
+    ))
     nearby_l, _, near_support = _local_stats(lightness, nearby, fine_radius)
     nearby_s, _, _ = _local_stats(saturation, nearby, fine_radius)
     micro_raw = (eligible & supported & (near_support >= 0.15)
@@ -159,6 +167,8 @@ def _sensitive_candidates(
                  & (saturation <= min(155, profile.max_candidate_saturation + 30)))
     minimum = max(2, explicit_min_area or 2)
     micro = _components(micro_raw, minimum) & ~grown
+    # Require each independent addition to be a real multi-pixel component,
+    # not a single residual pixel left over after removing the grown mask.
     micro = _components(micro, minimum)
     return expansion, micro, "full_band" if full_band else "interior_only"
 

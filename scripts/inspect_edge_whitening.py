@@ -18,6 +18,7 @@ def main(argv=None):
     parser.add_argument("report", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--segment-length", type=float, default=80.0)
+    parser.add_argument("--version", choices=("v1", "v2"), default="v2")
     args = parser.parse_args(argv)
     if args.output.exists():
         parser.error("Output already exists; choose a new directory")
@@ -37,11 +38,11 @@ def main(argv=None):
     status = report["edge_quality"]["status"]
     regions = extract_edge_regions(image, matrix)
     results = {name: detect_edge_whitening(region, matrix, name, layout=layout,
-                                           geometry_status=status, segment_length=args.segment_length)
+                                           geometry_status=status, segment_length=args.segment_length, version=args.version)
                for name, region in regions.items()}
     args.output.mkdir(parents=True, exist_ok=False)
     summary = {"image": str(args.image), "geometry_status": status, "layout": layout,
-               "method": "local_edge_whitening_v1", "segment_length": args.segment_length,
+               "method": f"local_edge_whitening_{args.version}", "segment_length": args.segment_length,
                "provisional": True, "regions": {}}
     for name, result in results.items():
         region = regions[name]

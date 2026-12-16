@@ -18,7 +18,7 @@ from card_grader.card_layout import classify_layout
 from card_grader.capture_quality import assess_capture_quality
 from card_grader.damage_regions import extract_damage_regions
 from card_grader.edge_regions import extract_edge_regions
-from card_grader.edge_whitening import detect_edge_whitening
+from card_grader.edge_whitening import EdgeWhiteningVersion, detect_edge_whitening
 from card_grader.whitening import (
     WHITENING_PROFILES,
     CornerWhiteningVersion,
@@ -37,9 +37,9 @@ class WearAnalysisError(RuntimeError):
 class WearPredictor(Protocol):
     def predict(self, regions, *, geometry_status: str) -> dict: ...
 
-def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_status, output):
+def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_status, output, version):
     report = {
-        "method": "local_edge_whitening_v1",
+        "method": f"local_edge_whitening_{version}",
         "reference_layout": layout,
         "calibrated": False,
         "provisional": True,
@@ -70,7 +70,7 @@ def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_stat
 
     for name, region in regions.items():
         result = detect_edge_whitening(region, matrix, name, layout=layout,
-            geometry_status=geometry_status, segment_length=report["segment_length"],
+            geometry_status=geometry_status, segment_length=report["segment_length"], version=version,
         )
 
         entry = dict(result.metrics)
@@ -146,9 +146,12 @@ def analyze_card(
     wear_device: str = "auto",
     predictor: WearPredictor | None = None,
     corner_whitening_version: CornerWhiteningVersion = "v2",
+    edge_whitening_version: EdgeWhiteningVersion = "v2",
 ) -> dict:
     if corner_whitening_version not in ("v1", "v2"):
         raise ValueError("Unsupported corner whitening version")
+    if edge_whitening_version not in ("v1", "v2"):
+        raise ValueError("Unsupported edge whitening version")
     if side not in (None, "front", "back"):
         raise ValueError("Invalid card side")
     if (preview_corners is None) != (geometry_report is None):
@@ -433,6 +436,7 @@ def analyze_card(
             side,
             edge_quality["status"],
             output,
+            edge_whitening_version,
         )
 
     if corner_wear is not None:

@@ -1,4 +1,5 @@
 import math
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -10,7 +11,93 @@ from card_grader.whitening import (
     WHITENING_PROFILES,
     WhiteningResult,
     detect_corner_whitening,
+    _reference_mask,
+    _sensitive_candidates,
 )
+
+
+EdgeWhiteningVersion = Literal["v1", "v2"]
+
+
+def _source_scale(inverse, name, center, width, height):
+    """Approximate native pixels per canonical pixel at a segment centre."""
+    u, v = {
+        "top": (center, 10.), "bottom": (center, height - 11.),
+        "left": (10., center), "right": (width - 11., center),
+    }[name]
+    points = np.array([[u, v, 1.], [u + 1., v, 1.], [u, v + 1., 1.]])
+    mapped = points @ inverse.T
+    if not np.isfinite(mapped).all() or np.any(np.abs(mapped[:, 2]) < 1e-12):
+        return None
+    xy = mapped[:, :2] / mapped[:, 2:]
+    scale = float(np.max(np.linalg.norm(xy[1:] - xy[0], axis=1)))
+    return scale if np.isfinite(scale) and scale > 0 else None
+
+
+def _edge_sensitive_masks(region, matrix, name, width, height, profile,
+                          s, indices, breaks, segments, measured, raw, base):
+    """Use overlapping local context, but count pixels only in their owner segment."""
+    expanded = np.zeros_like(base)
+    micro = np.zeros_like(base)
+    policies = {}
+    if profile.layout == "silver":
+        return expanded, micro, {e["index"]: "legacy_silver" for e in segments
+                                 if e["status"] == "measured"}
+    inverse = np.linalg.inv(matrix)
+    measured_segments = np.array([e["status"] == "measured" for e in segments])
+    reference = region.reference_mask & measured_segments[indices]
+    left, top, _, _ = region.crop.bounds
+    for entry in segments:
+        if entry["status"] != "measured":
+            continue
+        i = entry["index"]
+        start, end = breaks[i:i+2]
+        scale = _source_scale(inverse, name, (start + end) / 2., width, height)
+        if scale is None:
+            policies[i] = "unavailable"
+            continue
+        # Include the exterior and adjacent segments to avoid cutting defects at seams.
+        context = region.roi_mask & (s >= start - 24.) & (s <= end + 24.)
+        yy, xx = np.nonzero(context)
+        if not yy.size:
+            policies[i] = "unavailable"
+            continue
+        y0, y1 = int(yy.min()), int(yy.max()) + 1
+        x0, x1 = int(xx.min()), int(xx.max()) + 1
+        sl = np.s_[y0:y1, x0:x1]
+        local = context[sl]
+        crop = CornerRegion(region.crop.image[sl],
+                            (left + x0, top + y0, left + x1, top + y1),
+                            region.crop.clipped)
+        window = DamageRegion(crop, local, region.card_mask[sl] & local,
+                              measured[sl] & local, reference[sl] & local,
+                              region.boundary_mask[sl] & local, region.boundary_fit)
+        hsv = cv2.cvtColor(crop.image, cv2.COLOR_RGB2HSV)
+        saturation = hsv[..., 1].astype(np.float32)
+        usable = window.reference_mask & _reference_mask(hsv, profile)
+        lightness = cv2.cvtColor(crop.image.astype(np.float32) / 255., cv2.COLOR_RGB2LAB)[..., 0]
+        # Cap the radius to the actual window extent for extreme homographies.
+        scale = min(scale, max(local.shape) / 20.)
+        addition, tiny, policy = _sensitive_candidates(
+            window, profile, lightness, saturation, usable,
+            raw[sl] & local, base[sl] & local, 2, source_scale=scale,
+        )
+        owner = (indices[sl] == i) & measured[sl]
+        expanded[sl] |= addition & owner
+        micro[sl] |= tiny & owner
+        policies[i] = policy
+    # Keep expanded components connected to an accepted baseline seed.
+    count, labels = cv2.connectedComponents((base | expanded).astype(np.uint8), connectivity=8)
+    keep = np.zeros(count, dtype=bool)
+    keep[labels[base]] = True
+    keep[0] = False
+    expanded = keep[labels] & ~base
+    micro &= ~(base | expanded)
+    # Filter after joining ownership masks; never count a lone residual pixel.
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(micro.astype(np.uint8), connectivity=8)
+    keep = np.zeros(n, dtype=bool)
+    keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= 2
+    return expanded, keep[labels], policies
 
 
 def detect_edge_whitening(
@@ -24,7 +111,10 @@ def detect_edge_whitening(
     height: int = 880,
     size: int = 100,
     segment_length: float = 80.0,
+    version: EdgeWhiteningVersion = "v1",
 ) -> WhiteningResult:
+    if version not in ("v1", "v2"):
+        raise ValueError("Unsupported edge whitening version")
     if name not in EDGE_NAMES or layout not in WHITENING_PROFILES:
         raise ValueError("Unsupported edge or border layout")
     if not np.isfinite([width, height, size, segment_length]).all() or not (
@@ -107,10 +197,27 @@ def detect_edge_whitening(
     keep[1:] = sizes >= min_area
     mask = keep[labels]
     selected = sizes[keep[1:]]
+    if version == "v2":
+        baseline = mask.copy()
+        expanded, micro, policies = _edge_sensitive_masks(
+            region, matrix, name, width, height, WHITENING_PROFILES[layout],
+            s, indices, breaks, segments, measured, raw, baseline,
+        )
+        mask = baseline | expanded | micro
+        _, _, final_stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+        selected = final_stats[1:, cv2.CC_STAT_AREA]
     for entry in segments:
         if entry["status"] == "measured":
             entry["candidate_pixels"] = int(np.count_nonzero(mask & (indices == entry["index"])))
             entry["whitening_ratio"] = entry["candidate_pixels"] / entry["analysis_pixels"]
+            if version == "v2":
+                owned = indices == entry["index"]
+                entry.update(
+                    baseline_candidate_pixels=int(np.count_nonzero(baseline & owned)),
+                    expanded_candidate_pixels=int(np.count_nonzero(expanded & owned)),
+                    micro_candidate_pixels=int(np.count_nonzero(micro & owned)),
+                    sensitive_boundary_policy=policies[entry["index"]],
+                )
         else:
             entry["whitening_ratio"] = None
 
@@ -136,7 +243,7 @@ def detect_edge_whitening(
     if evaluated and pixels / evaluated > 0.25:
         reasons.append("large_bright_region_possible_reflection")
     metrics = {
-        "method": "local_edge_whitening_v1",
+        "method": f"local_edge_whitening_{version}",
         "reference_layout": layout,
         "status": status,
         "provisional": True,
@@ -157,4 +264,19 @@ def detect_edge_whitening(
         "measured_segments": len(measured_areas),
         "segments": segments,
     }
+    if version == "v2":
+        metrics.update(
+            detector_version=version,
+            sensitivity_mode="conservative_silver" if layout == "silver" else "local_hysteresis_micro",
+            baseline_candidate_pixels=int(baseline.sum()) if evaluated else None,
+            expanded_candidate_pixels=int(expanded.sum()) if evaluated else None,
+            micro_candidate_pixels=int(micro.sum()) if evaluated else None,
+            micro_min_component_area=None if layout == "silver" else 2,
+        )
+        if expanded.any() or micro.any():
+            reasons.append("experimental_sensitive_candidates")
+        if any(p == "interior_only" for p in policies.values()):
+            reasons.append("sensitive_boundary_limited")
+        if any(p == "unavailable" for p in policies.values()):
+            reasons.append("sensitive_context_unavailable")
     return WhiteningResult(mask, metrics)
