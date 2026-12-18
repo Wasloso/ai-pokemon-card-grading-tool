@@ -66,10 +66,38 @@ class TestWebGrades(unittest.TestCase):
         url = f"/api/analyses/{identifier}/grades"
         self.assertEqual(self.client.get(url).json()["grades"]["graders"]["PSA"]["card"]["grade"], 10)
         revision = str(uuid4())
-        _write_snapshot(directory / "front", identifier, _report("front", 65), revision)
-        self.assertEqual(self.client.get(url).json()["grades"]["graders"]["PSA"]["card"]["grade"], 8)
-        _write_snapshot(directory / "front", identifier, front)
+        corrected = _report("front", 65)
+        corrected["centering"].update(method="manual_inner_borders_v1", provisional=True,
+            outer_edge_status="supported",
+            sides={name: {"status": "measured", "measurement_source": "manual"}
+                   for name in REGIONS["edges"]})
+        _write_snapshot(directory / "front", identifier, corrected, revision)
+        current = self.client.get(url).json()["grades"]
+        self.assertEqual(current["graders"]["PSA"]["card"]["grade"], 8)
+        self.assertIn("manual_inner_edges_not_verified", current["observations"]["front"]["review_reasons"])
+        # Exercise the actual reset endpoint, not a fixture rewrite.
+        response = self.client.post(f"/api/analyses/{identifier}/reset?side=front")
+        self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.client.get(url).json()["grades"]["graders"]["PSA"]["card"]["grade"], 10)
+
+    def test_manual_damage_revision_updates_pair_and_only_selected_side(self):
+        identifier = str(uuid4())
+        directory = self.root / identifier
+        _write_snapshot(directory / "front", identifier, _report("front"))
+        back = _report("back")
+        _write_snapshot(directory / "back", identifier, back)
+        url = f"/api/analyses/{identifier}/grades"
+        initial = self.client.get(url).json()["grades"]
+        back["damage_severity"]["edges"]["regions"]["left"]["observed_level"] = 2
+        back["edge_whitening"] = {"regions": {"left": {"measurement_source": "manual"}}}
+        _write_snapshot(directory / "back", identifier, back, str(uuid4()))
+        updated = self.client.get(url).json()["grades"]
+        self.assertEqual(updated["graders"]["PSA"]["card"]["grade"], 8)
+        self.assertEqual(updated["observations"]["front"], initial["observations"]["front"])
+        self.assertEqual(updated["observations"]["back"]["observations"]["edges"]["regions"]["left"]
+                         ["measurement_source"], "manual")
+        self.assertEqual(self.client.post(f"/api/analyses/{identifier}/reset?side=back").status_code, 200)
+        self.assertEqual(self.client.get(url).json()["grades"], initial)
 
     def test_old_report_missing_measurements_returns_incomplete(self):
         identifier = str(uuid4())

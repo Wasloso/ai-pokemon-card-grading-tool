@@ -1,10 +1,12 @@
 from io import BytesIO
+import shutil
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from card_grader.grading_engine import estimate_grades
 from card_grader.manual_damage import pack_mask, unpack_mask
 from card_grader.web import WebSettings, create_app
 
@@ -25,11 +27,18 @@ def stored(tmp_path_factory):
         yield client, f"/api/analyses/{body['analysis_id']}", root / body['analysis_id'], body
 
 
+def _grades(client, base):
+    response = client.get(f"{base}/grades")
+    assert response.status_code == 200, response.text
+    return response.json()["grades"]
+
+
 @pytest.mark.parametrize("name,section", [("top_left", "whitening"), ("left", "edge_whitening")])
 def test_edit_round_trip(stored, name, section, monkeypatch):
     from card_grader import analysis
     client, base, directory, original = stored
     client.post(f"{base}/reset")
+    initial_grades = _grades(client, base)
     url = f"{base}/damage/{name}"
     editor = client.get(url)
     assert editor.status_code == 200, editor.text
@@ -55,6 +64,12 @@ def test_edit_round_trip(stored, name, section, monkeypatch):
     assert result["homography"] == before["homography"]
     assert result.get("corner_wear") == before.get("corner_wear")
     assert result["damage_severity"] != before["damage_severity"]
+    updated_grades = _grades(client, base)
+    assert updated_grades == estimate_grades(result)
+    category = "corners" if section == "whitening" else "edges"
+    observed = updated_grades["observations"]["back"]["observations"][category]["regions"][name]
+    assert observed["measurement_source"] == "manual"
+    assert observed["level"] > 0
     path = f"{section}/{name}_mask.png"
     automatic = f"{section}/{name}_automatic_mask.png"
     assert client.get(f"{base}/artifacts/{automatic}").content == (directory / "results" / path).read_bytes()
@@ -66,9 +81,14 @@ def test_edit_round_trip(stored, name, section, monkeypatch):
     assert response.status_code == 200, response.text
     entry2 = response.json()["report"][section]["regions"][name]
     assert entry2["damage_metrics"]["damage_area_mm2"] == 0
+    cleared_grades = _grades(client, base)
+    assert cleared_grades == estimate_grades(response.json()["report"])
+    cleared = cleared_grades["observations"]["back"]["observations"][category]["regions"][name]
+    assert cleared["level"] == 0
     assert entry2["automatic_measurement"] == entry["automatic_measurement"]
     assert client.get(f"{base}/artifacts/{automatic}").content == (directory / "results" / path).read_bytes()
     assert client.post(f"{base}/reset").json() == original
+    assert _grades(client, base) == initial_grades
 
 
 def test_reject_outside_and_invalid_encoding(stored):
@@ -111,6 +131,10 @@ def test_centering_preserves_manual_mask(stored):
     assert correction.json()["report"]["edge_whitening"] == report["edge_whitening"]
     assert client.get(f"{base}/artifacts/edge_whitening/left_automatic_mask.png").content == automatic
     assert client.get(url).json()["mask"] == pack_mask(new)
+    grades = _grades(client, base)
+    assert grades == estimate_grades(correction.json()["report"])
+    assert grades["observations"]["back"]["observations"]["centering"]["measurement_source"] == "manual"
+    assert grades["observations"]["back"]["observations"]["edges"]["regions"]["left"]["measurement_source"] == "manual"
 
 
 def test_paired_side_isolation(tmp_path):
@@ -125,6 +149,7 @@ def test_paired_side_isolation(tmp_path):
         assert response.status_code == 201, response.text
         paired = response.json()
         base = f"/api/analyses/{paired['analysis_id']}"
+        initial_grades = _grades(client, base)
         url = f"{base}/damage/top_left?side=back"
         state = client.get(url).json()
         shape = state["height"], state["width"]
@@ -138,6 +163,12 @@ def test_paired_side_isolation(tmp_path):
         assert saved["front"] == paired["front"]
         assert saved["back"] == response.json()["report"]
         assert client.get(f"{base}/damage/top_left").status_code == 404
+        updated_grades = _grades(client, base)
+        assert updated_grades == estimate_grades(saved["front"], saved["back"])
+        assert updated_grades["observations"]["front"] == initial_grades["observations"]["front"]
+        assert updated_grades["observations"]["back"]["observations"]["corners"]["regions"]["top_left"]["measurement_source"] == "manual"
+        assert client.post(f"{base}/reset?side=back").status_code == 200
+        assert _grades(client, base) == initial_grades
 
 
 def test_failed_publish_preserves_mask(stored, monkeypatch):
@@ -147,8 +178,76 @@ def test_failed_publish_preserves_mask(stored, monkeypatch):
     url = f"{base}/damage/top_left"
     state = client.get(url).json()
     previous = set((directory / "revisions").iterdir())
+    initial_grades = _grades(client, base)
     monkeypatch.setattr(web, "_activate_revision", lambda *a: (_ for _ in ()).throw(OSError("test")))
     response = client.patch(url, json={"revision": state["revision"], "mask": state["allowed"]})
     assert response.status_code == 500
     assert client.get(base).json() == original
     assert set((directory / "revisions").iterdir()) == previous
+    assert _grades(client, base) == initial_grades
+
+def test_manual_centering_reestimates_saved_grade(stored, monkeypatch):
+    from card_grader import analysis
+    client, base, _, original = stored
+    assert client.post(f"{base}/reset").status_code == 200
+    initial = _grades(client, base)
+
+    def no_analysis(*args, **kwargs):
+        pytest.fail("Inner correction and grade calculation must not rerun analysis")
+
+    monkeypatch.setattr(analysis, "analyze_card", no_analysis)
+    # Back horizontal margins 80/20, then 40/40. Both vertical margins 40.
+    for lines, expected in (([104, 633, 64, 863], 9), ([64, 613, 64, 863], 10)):
+        response = client.patch(f"{base}/centering", json={"preview_lines": lines})
+        assert response.status_code == 200, response.text
+        report = response.json()["report"]
+        assert report["centering"]["provisional"] is True
+        assert report["damage_severity"] == original["report"]["damage_severity"]
+        grades = _grades(client, base)
+        assert grades == estimate_grades(report)
+        assert grades["graders"]["PSA"]["faces"]["back"]["criteria"]["centering"]["grade"] == expected
+        assert "manual_inner_edges_not_verified" in grades["observations"]["back"]["review_reasons"]
+
+    before_invalid = _grades(client, base)
+    assert client.patch(f"{base}/centering", json={"preview_lines": [20, 613, 64, 863]}).status_code == 422
+    assert _grades(client, base) == before_invalid
+    assert client.post(f"{base}/reset").status_code == 200
+    assert _grades(client, base) == initial
+
+
+def test_mask_edit_without_centering_artifacts(stored, tmp_path):
+    client, base, directory, original = stored
+    assert client.post(f"{base}/reset").status_code == 200
+    # A separate saved session copy avoids altering the shared original fixture.
+    copied = tmp_path / directory.name
+    shutil.copytree(directory, copied)
+    for name in ("centering.png", "centering_preview.png"):
+        (copied / "results" / name).unlink(missing_ok=True)
+    with TestClient(create_app(WebSettings(analysis_root=tmp_path))) as isolated:
+        editor = isolated.get(f"{base}/damage/top_left")
+        assert editor.status_code == 200, editor.text
+        state = editor.json()
+        shape = (state["height"], state["width"])
+        mask = np.zeros(shape, bool)
+        response = isolated.patch(f"{base}/damage/top_left", json={
+            "revision": state["revision"], "mask": pack_mask(mask)})
+        assert response.status_code == 200, response.text
+        report = response.json()["report"]
+        assert report["centering"] == original["report"]["centering"]
+        assert _grades(isolated, base) == estimate_grades(report)
+        assert isolated.get(f"{base}/artifacts/centering.png").status_code == 404
+
+
+def test_outer_geometry_refreshes_grade_observations(stored):
+    client, base, _, original = stored
+    assert client.post(f"{base}/reset").status_code == 200
+    initial = _grades(client, base)
+    response = client.patch(f"{base}/geometry", json={
+        "preview_corners": [[27, 24], [653, 24], [653, 903], [27, 903]]})
+    assert response.status_code == 200, response.text
+    report = response.json()["report"]
+    assert report["geometry_source"] == "manual"
+    assert report["homography"] != original["report"]["homography"]
+    assert _grades(client, base) == estimate_grades(report)
+    assert client.post(f"{base}/reset").status_code == 200
+    assert _grades(client, base) == initial

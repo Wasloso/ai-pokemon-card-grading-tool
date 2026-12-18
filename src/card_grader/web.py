@@ -539,8 +539,12 @@ def _save_damage(settings, analysis_id, name, correction, side):
     try:
         output = revision / "results"
         _copy_artifacts(results, output)
+        # A front report may have no centering artifacts (unsupported layout).
+        # Mask corrections still apply to its measured damage regions.
         for path in ("centering.png", "centering_preview.png"):
-            shutil.copyfile(_stored_file(results / path), output / path)
+            source = results / path
+            if source.exists() or source.is_symlink():
+                shutil.copyfile(_stored_file(source), output / path)
         prefix = section_name(name)
         mask_path = f"{prefix}/{name}_mask.png"
         automatic = output / f"{prefix}/{name}_automatic_mask.png"
@@ -753,7 +757,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     def get_grades(analysis_id: str, response: Response) -> dict[str, Any]:
         from card_grader.grading_engine import estimate_grades
 
-        # Read both current revisions atomically with respect to corrections
+        # Read both current revisions atomically with respect to corrections.
         with correction_lock:
             summary = _session_summary(settings, analysis_id)
             if summary.kind == "paired":

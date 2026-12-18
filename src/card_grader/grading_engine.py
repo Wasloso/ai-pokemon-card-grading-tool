@@ -6,7 +6,7 @@ from pathlib import Path
 
 from card_grader.grading_standards import DEFAULT_GRADING_STANDARDS, GradingStandards
 
-METHOD = "experimental_grade_engine_v1"
+METHOD = "experimental_grade_engine_v2"
 CRITERIA = ("centering", "corners", "edges")
 REGIONS = {
     "corners": ("top_left", "top_right", "bottom_right", "bottom_left"),
@@ -37,16 +37,30 @@ def _ratio(value):
 def _centering(report):
     data = _mapping(report.get("centering"))
     h, v = _ratio(data.get("horizontal")), _ratio(data.get("vertical"))
-    reasons = set()
+    blockers = set()
+    reasons = _reasons(data.get("review_reasons"))
     if data.get("status") != "measured" or h is None or v is None:
-        reasons.add("centering_missing_or_incomplete")
-    if data.get("provisional") is not False:
-        reasons.add("centering_requires_review")
+        blockers.add("centering_missing_or_incomplete")
+    manual = data.get("method") == "manual_inner_borders_v1"
+    if manual:
+        # Manual centering is intentionally provisional (not independently
+        # verified), but is a usable saved measurement on supported geometry.
+        sides = _mapping(data.get("sides"))
+        if (data.get("outer_edge_status") != "supported"
+                or any(_mapping(sides.get(name)).get("status") != "measured"
+                       or _mapping(sides.get(name)).get("measurement_source") != "manual"
+                       for name in REGIONS["edges"])):
+            blockers.add("manual_centering_missing_or_incomplete")
+        reasons.add("manual_inner_edges_not_verified")
+    elif data.get("provisional") is not False:
+        blockers.add("centering_requires_review")
     if report.get("geometry_status") != "supported":
-        reasons.add("outer_geometry_needs_review")
-    return dict(status="unavailable" if reasons else "measured",
+        blockers.add("outer_geometry_needs_review")
+    return dict(status="unavailable" if blockers else "measured",
                 horizontal=h, vertical=v, worst=max(h, v) if h is not None and v is not None else None,
-                review_reasons=sorted(reasons))
+                measurement_source="manual" if manual else "automatic_or_unspecified",
+                blockers=sorted(blockers),
+                review_reasons=sorted(reasons | blockers))
 
 
 def _normalize(value):

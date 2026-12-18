@@ -103,6 +103,44 @@ class TestGradingEngine(unittest.TestCase):
         front["geometry_status"] = "needs_review"
         self.assertIsNone(estimate_grades(front)["graders"]["PSA"]["faces"]["front"]["grade"])
 
+    def test_manual_centering_is_eligible_but_remains_provisional(self):
+        front = face("front", ratio=65)
+        front["centering"].update(method="manual_inner_borders_v1", provisional=True,
+            outer_edge_status="supported", review_reasons=["manual_inner_edges_not_verified"],
+            sides={name: {"status": "measured", "measurement_source": "manual"}
+                   for name in REGIONS["edges"]})
+        result = estimate_grades(front, face("back"))
+        self.assertEqual(result["graders"]["PSA"]["card"]["grade"], 8)
+        observed = result["observations"]["front"]["observations"]["centering"]
+        self.assertEqual(observed["measurement_source"], "manual")
+        self.assertEqual(observed["status"], "measured")
+        self.assertIn("manual_inner_edges_not_verified", observed["review_reasons"])
+        self.assertTrue(result["provisional"])
+
+    def test_incomplete_manual_centering_is_not_eligible(self):
+        for variant in ("geometry", "outer_edge", "missing_side", "automatic_side", "partial", "ratio"):
+            front = face("front")
+            front["centering"].update(method="manual_inner_borders_v1", provisional=True,
+                outer_edge_status="supported",
+                sides={name: {"status": "measured", "measurement_source": "manual"}
+                       for name in REGIONS["edges"]})
+            data = front["centering"]
+            if variant == "geometry":
+                front["geometry_status"] = "needs_review"
+            elif variant == "outer_edge":
+                data["outer_edge_status"] = "needs_review"
+            elif variant == "missing_side":
+                data["sides"].pop("left")
+            elif variant == "automatic_side":
+                data["sides"]["left"]["measurement_source"] = "automatic"
+            elif variant == "partial":
+                data["status"] = "partial"
+            else:
+                data["horizontal"] = [70, 40]
+            result = estimate_grades(front, face("back"))
+            self.assertEqual(result["graders"]["PSA"]["card"]["status"], "incomplete", variant)
+            self.assertIsNone(result["graders"]["PSA"]["card"]["grade"])
+
     def test_ai_warnings_do_not_change_numeric_grade(self):
         front = face("front")
         front["damage_severity"]["ai_comparison"] = {"regions":{
