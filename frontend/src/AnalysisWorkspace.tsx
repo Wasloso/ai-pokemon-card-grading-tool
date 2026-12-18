@@ -4,6 +4,8 @@ import { createAnalysis, createPairedAnalysis, openSession, deleteSession, MAX_I
 import AnalysisResults from './AnalysisResults'
 import PairedAnalysisResults from './PairedAnalysisResults'
 import SessionHistory from './SessionHistory'
+import GradesPanel from './GradesPanel'
+import type { ReactNode } from 'react'
 
 interface Props {
   ready: boolean
@@ -56,6 +58,30 @@ function PhotoInput({ title, photo, onFile, onRotate }: {
     <label className="check-option"><input type="checkbox" checked={rotate}
       aria-label={`Rotate ${title.toLowerCase()} 180°`} onChange={(event) => onRotate(event.target.checked)} /> Rotate 180°</label>
   </div>
+}
+
+// Keep inspection mounted when switching views so unsaved border guides
+// are preserved. Grades are calculated only from the saved server report.
+function ResultTabs({ result, ready, busy, revision, children }: {
+  result: AnalysisResponse | PairedAnalysisResponse
+  ready: boolean
+  busy: boolean
+  revision: number
+  children: ReactNode
+}) {
+  const [view, setView] = useState<'inspection' | 'grades'>('inspection')
+  const paired = !('report' in result)
+  const singleSide = 'report' in result ? result.report.card_side : 'front'
+  return <>
+    <div className="result-view-tabs preview-tabs" role="group" aria-label="Analysis result view">
+      <button type="button" aria-pressed={view === 'inspection'} disabled={busy} onClick={() => setView('inspection')}>Inspection</button>
+      <button type="button" aria-pressed={view === 'grades'} disabled={busy} onClick={() => setView('grades')}>Grades</button>
+    </div>
+    <div hidden={view !== 'inspection'}>{children}</div>
+    {view === 'grades' && (ready && !busy
+      ? <GradesPanel key={`${result.analysis_id}:${revision}`} analysisId={result.analysis_id} paired={paired} singleSide={singleSide} />
+      : <section className="panel"><p role="status">Grades are unavailable while the analysis is updating or the backend is offline.</p></section>)}
+  </>
 }
 
 export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
@@ -245,10 +271,13 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
         result={result} onOpen={(session) => void manageSession(session, 'open')} onDelete={(session) => void manageSession(session, 'delete')} />
       {sessionBusy && <p role="status" className="footnote">Updating saved analyses…</p>}
       {sessionError && <p role="alert" className="error">{sessionError}</p>}
-      {result && ('report' in result
-        ? <AnalysisResults key={`${result.analysis_id}:${resultEpoch}`} result={result} ready={ready && !sessionBusy} onResult={updateResult} onBusyChange={setCorrectionBusy} />
-        : <PairedAnalysisResults key={`${result.analysis_id}:${resultEpoch}`} result={result} ready={ready && !sessionBusy} busy={correctionBusy}
-          onResult={updateResult} onBusyChange={setCorrectionBusy} />)}
+      {result && <ResultTabs key={`${result.analysis_id}:${resultEpoch}`} result={result}
+        ready={ready && !sessionBusy} busy={correctionBusy || sessionBusy || busy} revision={historyVersion}>
+        {'report' in result
+          ? <AnalysisResults result={result} ready={ready && !sessionBusy} onResult={updateResult} onBusyChange={setCorrectionBusy} />
+          : <PairedAnalysisResults result={result} ready={ready && !sessionBusy} busy={correctionBusy}
+            onResult={updateResult} onBusyChange={setCorrectionBusy} />}
+      </ResultTabs>}
     </>
   )
 }

@@ -1,0 +1,88 @@
+from dataclasses import asdict
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from card_grader.grading_standards import DEFAULT_GRADING_STANDARDS
+from card_grader.grading_engine import REGIONS
+from card_grader.web import WebSettings, create_app
+
+
+def _report(side, ratio=50):
+    severity = {"method": "candidate_severity_v1",
+                "config": asdict(DEFAULT_GRADING_STANDARDS.severity_config)}
+    for kind, names in REGIONS.items():
+        severity[kind] = {"status": "measured", "regions": {
+            name: {"status": "measured", "observed_level": 0, "micro_sampling_supported": True}
+            for name in names}}
+    return {"card_side": side, "geometry_status": "supported", "capture_quality": {"issues": []},
+            "centering": {"status": "measured", "provisional": False,
+                          "horizontal": [ratio, 100-ratio], "vertical": [50, 50]},
+            "damage_severity": severity}
+
+
+def _write_snapshot(directory, analysis_id, report, revision=None):
+    results = directory / "results" if revision is None else directory / "revisions" / revision / "results"
+    results.mkdir(parents=True, exist_ok=True)
+    (results / "report.json").write_text(json.dumps(report), encoding="utf-8")
+    session = {"analysis_id": analysis_id}
+    if revision is not None:
+        session["active_revision"] = revision
+    (directory / "session.json").write_text(json.dumps(session), encoding="utf-8")
+
+
+class TestWebGrades(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.client = TestClient(create_app(WebSettings(analysis_root=self.root)))
+        self.addCleanup(self.client.close)
+
+    def test_single_and_original_report_unchanged(self):
+        identifier = str(uuid4())
+        directory = self.root / identifier
+        _write_snapshot(directory, identifier, _report("back"))
+        original = (directory / "results" / "report.json").read_bytes()
+        response = self.client.get(f"/api/analyses/{identifier}/grades")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json()["analysis_id"], identifier)
+        grade = response.json()["grades"]["graders"]["PSA"]
+        self.assertEqual(grade["faces"]["back"]["grade"], 10)
+        self.assertIsNone(grade["card"]["grade"])
+        self.assertEqual((directory / "results" / "report.json").read_bytes(), original)
+
+    def test_pair_uses_current_revision_and_reset(self):
+        identifier = str(uuid4())
+        directory = self.root / identifier
+        front = _report("front")
+        _write_snapshot(directory / "front", identifier, front)
+        _write_snapshot(directory / "back", identifier, _report("back"))
+        url = f"/api/analyses/{identifier}/grades"
+        self.assertEqual(self.client.get(url).json()["grades"]["graders"]["PSA"]["card"]["grade"], 10)
+        revision = str(uuid4())
+        _write_snapshot(directory / "front", identifier, _report("front", 65), revision)
+        self.assertEqual(self.client.get(url).json()["grades"]["graders"]["PSA"]["card"]["grade"], 8)
+        _write_snapshot(directory / "front", identifier, front)
+        self.assertEqual(self.client.get(url).json()["grades"]["graders"]["PSA"]["card"]["grade"], 10)
+
+    def test_old_report_missing_measurements_returns_incomplete(self):
+        identifier = str(uuid4())
+        _write_snapshot(self.root / identifier, identifier, {"card_side": "back"})
+        response = self.client.get(f"/api/analyses/{identifier}/grades")
+        self.assertEqual(response.status_code, 200)
+        result = response.json()["grades"]["graders"]["CGC"]["faces"]["back"]
+        self.assertEqual(result["status"], "incomplete")
+        self.assertIsNone(result["grade"])
+
+    def test_unknown_invalid_and_incomplete_pair(self):
+        for identifier in ("not-a-uuid", str(uuid4())):
+            self.assertEqual(self.client.get(f"/api/analyses/{identifier}/grades").status_code, 404)
+        identifier = str(uuid4())
+        _write_snapshot(self.root / identifier / "front", identifier, _report("front"))
+        self.assertEqual(self.client.get(f"/api/analyses/{identifier}/grades").status_code, 404)

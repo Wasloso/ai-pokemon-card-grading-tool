@@ -749,6 +749,26 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         response.headers["Cache-Control"] = "no-store"
         return AnalysisResponse(analysis_id=analysis_id, report=report)
 
+    @app.get("/api/analyses/{analysis_id}/grades", tags=["analyses"])
+    def get_grades(analysis_id: str, response: Response) -> dict[str, Any]:
+        from card_grader.grading_engine import estimate_grades
+
+        # Read both current revisions atomically with respect to corrections
+        with correction_lock:
+            summary = _session_summary(settings, analysis_id)
+            if summary.kind == "paired":
+                reports = [_load_analysis(settings, analysis_id, side)[1]
+                           for side in ("front", "back")]
+            else:
+                reports = [_load_analysis(settings, analysis_id)[1]]
+            try:
+                grades = estimate_grades(*reports)
+            except ValueError as exc:
+                logger.exception("Could not estimate grades (%s)", analysis_id)
+                raise HTTPException(status_code=500, detail="Stored analysis is invalid") from exc
+        response.headers["Cache-Control"] = "no-store"
+        return {"analysis_id": analysis_id, "grades": grades}
+
     @app.get(
         "/api/analyses/{analysis_id}/artifacts/{artifact_path:path}",
         response_class=Response,

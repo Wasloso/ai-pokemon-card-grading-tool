@@ -659,3 +659,70 @@ test('manual mask save sends revision and packed mask and surfaces stale revisio
     return Response.json({detail:'Analysis changed; reopen the mask editor'}, {status:409})
   }), /Analysis changed/)
 })
+
+import { getGrades, parseGradeResponse } from '../src/gradeApi.ts'
+
+const gradingId = 'c5dba970-c947-4bd3-a592-3068c0a03794'
+function gradingPayload(paired = false) {
+  const score = () => ({ status: 'estimated', grade: 9, blockers: [] })
+  const estimate = () => ({ ...score(), special_designation: null,
+    criteria: { centering: score(), corners: score(), edges: score() } })
+  return { analysis_id: gradingId, grades: {
+    standards_version: 'experimental_grading_v2', provisional: true, calibrated: false,
+    surface_evaluated: false, authenticity_evaluated: false,
+    missing_sides: paired ? [] : ['front'],
+    observations: paired ? { front: { review_reasons: [] }, back: { review_reasons: [] } } :
+      { back: { review_reasons: [] } },
+    graders: Object.fromEntries(['PSA', 'BGS', 'CGC'].map(name => [name, {
+      faces: paired ? { front: estimate(), back: estimate() } : { back: estimate() },
+      card: paired ? estimate() : { status: 'incomplete', grade: null, special_designation: null,
+        blockers: [{ side: 'front', code: 'missing_card_side' }] },
+    }]))
+  }}
+}
+
+test('loads grading endpoint with no cache and abort signal', async () => {
+  const controller = new AbortController()
+  const data = gradingPayload()
+  const result = await getGrades(gradingId, controller.signal, async (path, options) => {
+    assert.equal(path, `/api/analyses/${gradingId}/grades`)
+    assert.equal(options.cache, 'no-store')
+    assert.equal(options.signal, controller.signal)
+    return Response.json(data)
+  })
+  assert.deepEqual(result, data)
+})
+
+test('accepts paired grades, rejects unsupported or misleading values', () => {
+  const paired = gradingPayload(true)
+  assert.deepEqual(parseGradeResponse(paired, gradingId), paired)
+  for (const [grader, grade] of [['PSA', 9.5], ['PSA', 8.5], ['BGS', 7.5]]) {
+    const data = gradingPayload(true)
+    data.grades.graders[grader].card.grade = grade
+    assert.throws(() => parseGradeResponse(data, gradingId), /Unexpected grade/)
+  }
+  const bgs = gradingPayload(true)
+  bgs.grades.graders.BGS.card.grade = 9.5
+  assert.deepEqual(parseGradeResponse(bgs, gradingId), bgs)
+  const cgc = gradingPayload(true)
+  cgc.grades.graders.CGC.card.grade = 8.5
+  assert.deepEqual(parseGradeResponse(cgc, gradingId), cgc)
+  const special = gradingPayload(true)
+  special.grades.graders.BGS.card.special_designation = 'Black Label 10'
+  assert.throws(() => parseGradeResponse(special, gradingId), /Unexpected grade/)
+})
+
+test('does not accept a whole-card estimate with a missing side', () => {
+  const single = gradingPayload()
+  single.grades.graders.PSA.card = single.grades.graders.PSA.faces.back
+  assert.throws(() => parseGradeResponse(single, gradingId), /Unexpected grade/)
+  assert.throws(() => parseGradeResponse(gradingPayload(), 'wrong'), /Unexpected grading response/)
+})
+
+test('rejects invalid ID and grading HTTP errors', async () => {
+  await assert.rejects(getGrades('invalid', undefined, async () => {
+    throw new Error('must not fetch')
+  }), /Invalid analysis ID/)
+  await assert.rejects(getGrades(gradingId, undefined, async () =>
+    Response.json({}, { status: 404 })), /HTTP 404/)
+})
