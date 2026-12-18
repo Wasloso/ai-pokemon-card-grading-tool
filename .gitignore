@@ -526,3 +526,6 @@ http-client.private.env.json
 
 # Experiment outputs
 /runs/
+
+# Training data
+/data/
