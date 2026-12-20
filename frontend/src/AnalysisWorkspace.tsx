@@ -3,13 +3,17 @@ import { createAnalysis, createPairedAnalysis, openSession, deleteSession, MAX_I
   type ConditionOptions, type PairedAnalysisResponse, type SessionSummary } from './api'
 import AnalysisResults from './AnalysisResults'
 import PairedAnalysisResults from './PairedAnalysisResults'
-import SessionHistory from './SessionHistory'
+import Sidebar, { type Page } from './Sidebar'
+import SessionHistory, { useHistoryData, downloadReport } from './SessionHistory'
 import GradesPanel from './GradesPanel'
 import type { ReactNode } from 'react'
 
 interface Props {
   ready: boolean
   aiAvailable: boolean
+  checking: boolean
+  connectionError: string | null
+  refresh: () => void
 }
 
 type PhotoSlot = CardSide | 'single'
@@ -84,7 +88,7 @@ function ResultTabs({ result, ready, busy, revision, children }: {
   </>
 }
 
-export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
+export default function AnalysisWorkspace({ ready, aiAvailable, checking, connectionError, refresh }: Props) {
   const [paired, setPaired] = useState(false)
   const [side, setSide] = useState<CardSide>('back')
   const [photos, setPhotos] = useState<Record<PhotoSlot, Photo>>({
@@ -104,14 +108,25 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
 
   useEffect(() => () => request.current?.abort(), [])
 
-  function clearResult() {
-    setResult(null)
+  const [page, setPage] = useState<Page>('new')
+  const history = useHistoryData(ready, historyVersion)
+  const locked = busy || correctionBusy || sessionBusy
+  const heading = useRef<HTMLHeadingElement>(null)
+  function navigate(next: Page) {
+    setPage(next)
+    requestAnimationFrame(() => {
+      heading.current?.focus({ preventScroll: true })
+      window.scrollTo(0, 0)
+    })
+  }
+
+  function clearError() {
     setError(null)
   }
 
   function updatePhoto(slot: PhotoSlot, update: Partial<Photo>) {
     setPhotos((previous) => ({ ...previous, [slot]: { ...previous[slot], ...update } }))
-    clearResult()
+    clearError()
   }
 
   function selectFile(slot: PhotoSlot, next: File | null) {
@@ -127,7 +142,7 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
 
   function updateOptions(next: Partial<ConditionOptions>) {
     setOptions((previous) => ({ ...previous, ...next }))
-    clearResult()
+    clearError()
   }
 
   function updateResult(updated: AnalysisResponse) {
@@ -141,10 +156,11 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
   async function analyze(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!canAnalyze || !ready || correctionBusy || sessionBusy || request.current) return
+    if (result && !window.confirm('Replace the open analysis? Unsaved edits will be discarded.')) return
     const controller = new AbortController()
     request.current = controller
     setBusy(true)
-    clearResult()
+    clearError()
     try {
       const condition = { ...options, corner_wear: aiAvailable && options.corner_wear }
       const { front, back, single } = photos
@@ -154,12 +170,14 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
         }, controller.signal)
         if (!controller.signal.aborted) {
           setResult(response)
+          navigate('analysis')
           setHistoryVersion((value) => value + 1)
         }
       } else if (!paired && single.file) {
         const response = await createAnalysis(single.file, { ...condition, side, rotate_180: single.rotate }, controller.signal)
         if (!controller.signal.aborted) {
           setResult(response)
+          navigate('analysis')
           setHistoryVersion((value) => value + 1)
         }
       }
@@ -186,6 +204,7 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
         const saved = await openSession(session, controller.signal)
         if (!controller.signal.aborted) {
           setResult(saved)
+          navigate('analysis')
           setResultEpoch((value) => value + 1)
           setError(null)
         }
@@ -208,8 +227,17 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
   }
 
   return (
-    <>
-      <section className="panel" aria-labelledby="analysis-title">
+    <div className="app-shell">
+      <Sidebar page={page} navigate={navigate} hasResult={!!result} locked={locked}
+        ready={ready} checking={checking} refresh={refresh} history={history}
+        onOpen={session => void manageSession(session, 'open')} />
+      <main className="workspace">
+      <div className="panel-heading">
+        <h1 ref={heading} tabIndex={-1}>{page === 'new' ? 'New Analysis' : page === 'analysis' ? 'Analysis' : 'History'}</h1>
+        {page === 'analysis' && result && <button type="button" disabled={locked} onClick={() => downloadReport(result)}>Download saved JSON</button>}
+      </div>
+      {connectionError && <p role="alert" className="error">{connectionError} Check the backend on port 8000. <button onClick={refresh}>Retry</button></p>}
+      <section hidden={page !== 'new'} className="panel" aria-labelledby="analysis-title">
         <h2 id="analysis-title">Card analysis</h2>
         <p>JPEG, PNG, TIFF or HEIC/HEIF, up to 15 MiB and 24 megapixels per photo.</p>
         <form onSubmit={analyze} aria-busy={busy}>
@@ -218,7 +246,7 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
               <span>Photos to analyze</span>
               <select value={paired ? 'paired' : 'single'} onChange={(event) => {
                 setPaired(event.target.value === 'paired')
-                clearResult()
+                clearError()
               }}>
                 <option value="single">One side</option>
                 <option value="paired">Front and back</option>
@@ -243,7 +271,7 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
                 <span>Card side</span>
                 <select value={side} onChange={(event) => {
                   setSide(event.target.value === 'front' ? 'front' : 'back')
-                  clearResult()
+                  clearError()
                 }}>
                   <option value="front">Front</option>
                   <option value="back">Back</option>
@@ -267,10 +295,13 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
         {!ready && !busy && <p className="footnote">Connect to the backend before analyzing.</p>}
         {error && <p role="alert" className="error">{error}</p>}
       </section>
-      <SessionHistory ready={ready} disabled={busy || correctionBusy || sessionBusy} refreshVersion={historyVersion}
+      <div hidden={page !== 'history'}>
+      <SessionHistory ready={ready} disabled={locked} history={history}
         result={result} onOpen={(session) => void manageSession(session, 'open')} onDelete={(session) => void manageSession(session, 'delete')} />
+      </div>
       {sessionBusy && <p role="status" className="footnote">Updating saved analyses…</p>}
       {sessionError && <p role="alert" className="error">{sessionError}</p>}
+      <div hidden={page !== 'analysis'}>
       {result && <ResultTabs key={`${result.analysis_id}:${resultEpoch}`} result={result}
         ready={ready && !sessionBusy} busy={correctionBusy || sessionBusy || busy} revision={historyVersion}>
         {'report' in result
@@ -278,6 +309,8 @@ export default function AnalysisWorkspace({ ready, aiAvailable }: Props) {
           : <PairedAnalysisResults result={result} ready={ready && !sessionBusy} busy={correctionBusy}
             onResult={updateResult} onBusyChange={setCorrectionBusy} />}
       </ResultTabs>}
-    </>
+      </div>
+      </main>
+    </div>
   )
 }

@@ -1,0 +1,42 @@
+.app-shell { --rail: 68px; padding-left: var(--rail); }
+.nav-rail {
+  position: fixed; inset: 0 auto 0 0; z-index: 100;
+  width: var(--rail); background: var(--sidebar);
+  border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; padding: 14px 0;
+  overflow-x: hidden; overflow-y: auto;
+  transition: width var(--duration-normal) var(--ease-ui);
+}
+.nav-rail[data-open=true] { width: min(260px, 90vw); box-shadow: var(--shadow-popover); }
+.nav-rail nav { grid-template-columns: minmax(0,1fr); display: grid; gap: 5px; margin-bottom: 20px; }
+.rail-item {
+  display: grid; grid-template-columns: 20px 1fr; align-items: center;
+  column-gap: 14px; padding: 0 0 0 14px; margin: 0 10px;
+  min-height: 46px; flex-shrink: 0; min-width: 0;
+  background: transparent; border: 0; text-align: left;
+  white-space: nowrap; overflow: hidden; color: var(--text-muted);
+}
+.rail-item svg { display: block; width: 20px; height: 20px; stroke-width: 1.8; }
+.rail-item span { display: block; line-height: 20px; opacity: 0; transition: opacity var(--duration-fast); }
+.nav-rail[data-open=true] .rail-item span { opacity: 1; }
+.rail-brand { margin-bottom: 26px; font-size: 1.1rem; font-weight: 700; color: var(--text); }
+.rail-brand svg { color: var(--accent); }
+.rail-item[aria-current=page], .rail-item[aria-current=page]:hover { color: var(--accent); background: var(--accent-soft); }
+.rail-status { margin-top: auto; }
+#recent-list { margin: 4px 16px 0 34px; padding-left: 12px; border-left: 1px solid var(--border); }
+#recent-list button { width: 100%; text-align: left; padding: 9px; background: transparent; border: none; font-size: .82rem; }
+#recent-list button:hover { background: var(--surface-hover); }
+#recent-list time { display: block; color: var(--text-muted); font-size: .73rem; margin-top: 3px; }
+.app-shell .workspace { min-width: 0; }
+.app-shell h1:focus { outline: none; }
+@media (max-width: 600px) {
+  .app-shell { --rail: 54px; }
+  .rail-item { margin-inline: 5px; padding-left: 12px; }
+  .app-shell .workspace { padding-inline: 10px; }
+  .app-shell .panel { padding: 12px; }
+  .analysis-form > div, .upload-preview { min-width: 0; }
+  .session-actions button { max-width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav-rail, .rail-item span { transition: none; }
+}

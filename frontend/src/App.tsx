@@ -44,48 +44,7 @@ export default function App() {
   const ready = connection.status === 'ready'
   const aiAvailable = ready && connection.data.capabilities.corner_wear
 
-  return (
-    <main className="workspace">
-      <header className="header">
-        <span className="brand-mark" aria-hidden="true">CG</span>
-        <span className="brand">Card Grader</span>
-        <span className="version">Development · 0.1</span>
-      </header>
-      <section className="intro">
-        <p className="eyebrow">Analysis workspace</p>
-        <h1>Card condition inspection</h1>
-        <p>Inspect card geometry, centering and signs of wear.</p>
-      </section>
-      <section className="panel" aria-labelledby="connection-title">
-        <div className="panel-heading">
-          <div>
-            <h2 id="connection-title">Backend connection</h2>
-            <p>Local analysis service</p>
-          </div>
-          <button onClick={refresh} disabled={connection.status === 'loading'}>
-            {connection.status === 'loading' ? 'Checking…' : 'Refresh status'}
-          </button>
-        </div>
-        <div className="status-grid" aria-live="polite">
-          <div className="status-item">
-            <span>REST API</span>
-            <strong className={ready ? 'good' : connection.status === 'error' ? 'bad' : ''}>
-              {ready ? 'Connected' : connection.status === 'loading' ? 'Checking…' : 'Unavailable'}
-            </strong>
-          </div>
-          <div className="status-item">
-            <span>AI corner wear</span>
-            <strong className={aiAvailable ? 'good' : ''}>
-              {ready ? aiAvailable ? 'Available' : 'Disabled' : 'Unknown'}
-            </strong>
-          </div>
-        </div>
-        {connection.status === 'error' && (
-          <p role="alert" className="error">{connection.message} Start the FastAPI server on port 8000, then refresh.</p>
-        )}
-        <p className="footnote">{ready ? `Service: ${connection.data.health.service}` : 'Waiting for a valid API response.'}</p>
-      </section>
-      <AnalysisWorkspace ready={ready} aiAvailable={aiAvailable} />
-    </main>
-  )
+  return <AnalysisWorkspace ready={ready} aiAvailable={aiAvailable}
+    checking={connection.status === 'loading'} refresh={refresh}
+    connectionError={connection.status === 'error' ? connection.message : null} />
 }

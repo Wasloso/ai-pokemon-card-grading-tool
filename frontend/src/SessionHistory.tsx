@@ -4,13 +4,13 @@ import { listSessions, sessionReportJson, type SavedAnalysis, type SessionListRe
 interface Props {
   ready: boolean
   disabled: boolean
-  refreshVersion: number
+  history: ReturnType<typeof useHistoryData>
   result: SavedAnalysis | null
   onOpen: (session: SessionSummary) => void
   onDelete: (session: SessionSummary) => void
 }
 
-function downloadReport(result: SavedAnalysis) {
+export function downloadReport(result: SavedAnalysis) {
   const url = URL.createObjectURL(new Blob([sessionReportJson(result)], { type: 'application/json' }))
   const link = document.createElement('a')
   link.href = url
@@ -22,7 +22,7 @@ function downloadReport(result: SavedAnalysis) {
   }
 }
 
-export default function SessionHistory({ ready, disabled, refreshVersion, result, onOpen, onDelete }: Props) {
+export function useHistoryData(ready: boolean, refreshVersion: number) {
   const [data, setData] = useState<SessionListResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -50,11 +50,16 @@ export default function SessionHistory({ ready, disabled, refreshVersion, result
     return () => controller.abort()
   }, [ready, refreshVersion, attempt])
 
+  return { data, loading, error, reload: () => setAttempt(value => value + 1) }
+}
+
+export default function SessionHistory({ ready, disabled, history, result, onOpen, onDelete }: Props) {
+  const { data, loading, error, reload } = history
   return <section className="panel session-history" aria-labelledby="history-title" aria-busy={loading || disabled}>
     <div className="panel-heading">
       <div><h2 id="history-title">Saved analyses</h2><p>Sessions stored by the local analysis server.</p></div>
       <div className="session-actions">
-        <button type="button" disabled={!ready || disabled || loading} onClick={() => setAttempt((value) => value + 1)}>Refresh history</button>
+        <button type="button" disabled={!ready || disabled || loading} onClick={reload}>Refresh history</button>
         <button type="button" disabled={!result || disabled} onClick={() => result && downloadReport(result)}>Download saved JSON</button>
       </div>
     </div>
