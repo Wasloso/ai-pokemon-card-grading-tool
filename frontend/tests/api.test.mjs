@@ -726,3 +726,52 @@ test('rejects invalid ID and grading HTTP errors', async () => {
   await assert.rejects(getGrades(gradingId, undefined, async () =>
     Response.json({}, { status: 404 })), /HTTP 404/)
 })
+
+import { blockerComparison, defaultTrial, selectTrial, blockerTitle } from '../src/gradeExplanationUtils.ts'
+
+const rule = (grade, failures = [], missing = []) => ({ grade, failures, missing, eligible: !failures.length && !missing.length })
+const severityBlocker = { side: 'back', criterion: 'corners', code: 'severity_limit', region: 'top_left', observed: 4, allowed: 3 }
+
+test('grade explanation compares the actual immediately higher evaluated tier', () => {
+  const trials = [rule(10, [severityBlocker]), rule(9.5, [severityBlocker]), rule(9)]
+  const estimate = { status: 'estimated', grade: 9, blockers: [severityBlocker], rule_evaluations: trials }
+  assert.equal(defaultTrial(estimate).grade, 9.5)
+  assert.equal(selectTrial(estimate, 10), trials[0])
+  assert.equal(selectTrial(estimate, 8.5), trials[1])
+  assert.equal(defaultTrial({ ...estimate, status: 'below_modeled_range', grade: null }), trials[2])
+  assert.equal(defaultTrial({ ...estimate, status: 'incomplete', grade: null }), trials[2])
+  assert.equal(defaultTrial({ ...estimate, grade: 10 }), trials[0])
+  assert.equal(defaultTrial({ ...estimate, rule_evaluations: undefined }), undefined)
+})
+
+test('comparison scales use centering percent, ordinal severity and region count independently', () => {
+  assert.deepEqual(blockerComparison({ side: 'front', code: 'centering_limit', observed: 60, allowed: 55 }), {
+    observed: '60%', allowed: '55%', observedPosition: 20, allowedPosition: 10, domain: 'Larger border share · 50–100%',
+  })
+  assert.equal(blockerComparison(severityBlocker).observed, 'Moderate (4)')
+  assert.equal(blockerComparison(severityBlocker).allowed, 'Minor (3)')
+  assert.equal(blockerComparison(severityBlocker).allowedPosition, 50)
+  assert.equal(blockerComparison({ side: 'back', code: 'affected_region_limit', observed: 4, allowed: 0 }).observedPosition, 100)
+  assert.equal(blockerComparison({ ...severityBlocker, observed: 7 }), null)
+  assert.equal(blockerComparison({ ...severityBlocker, allowed: undefined }), null)
+  assert.equal(blockerComparison({ ...severityBlocker, observed: 1.5 }), null)
+  assert.equal(blockerComparison({ side: 'back', code: 'measurement_unavailable' }), null)
+  assert.equal(blockerTitle({ side: 'front', code: 'missing_card_side' }), 'Photo not analyzed')
+})
+
+test('optional rule evaluations are validated without requiring newer backend fields', () => {
+  const data = gradingPayload(true)
+  const entry = data.grades.graders.BGS.card
+  entry.rule_evaluations = [rule(10, [severityBlocker]), rule(9.5, [severityBlocker]), rule(9)]
+  assert.equal(parseGradeResponse(data, gradingId).grades.graders.BGS.card.rule_evaluations.length, 3)
+  for (const invalid of [
+    [rule(10), rule(8.5)],
+    [rule(9), rule(10)],
+    [rule(10), rule(10)],
+    [{ ...rule(10, [severityBlocker]), eligible: true }],
+    [],
+  ]) {
+    entry.rule_evaluations = invalid
+    assert.throws(() => parseGradeResponse(data, gradingId), /Unexpected grade/)
+  }
+})

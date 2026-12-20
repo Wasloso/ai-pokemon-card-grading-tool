@@ -18,10 +18,18 @@ export interface GradeBlocker {
   reasons?: string[]
 }
 
+export interface RuleEvaluation {
+  grade: number
+  eligible: boolean
+  failures: GradeBlocker[]
+  missing: GradeBlocker[]
+}
+
 export interface CriterionEstimate {
   status: EstimateStatus
   grade: number | null
   blockers: GradeBlocker[]
+  rule_evaluations?: RuleEvaluation[]
 }
 
 export interface GradeEstimate extends CriterionEstimate {
@@ -68,11 +76,20 @@ function blocker(value: unknown): value is GradeBlocker {
     ['regions', 'reasons'].every(k => value[k] === undefined || strings(value[k])) &&
     optionalNumber(value.observed) && optionalNumber(value.allowed)
 }
+function ruleEvaluations(value: unknown, grader: Grader): value is RuleEvaluation[] {
+  return Array.isArray(value) && value.length > 0 && value.every((trial, index) =>
+    record(trial) && typeof trial.grade === 'number' && ALLOWED[grader].includes(trial.grade) &&
+    (index === 0 || value[index - 1].grade > trial.grade) &&
+    Array.isArray(trial.failures) && trial.failures.every(blocker) &&
+    Array.isArray(trial.missing) && trial.missing.every(blocker) &&
+    typeof trial.eligible === 'boolean' && trial.eligible === (trial.failures.length === 0 && trial.missing.length === 0))
+}
 function criterion(value: unknown, grader: Grader): value is CriterionEstimate {
   return record(value) &&
     (value.status === 'estimated' ? typeof value.grade === 'number' && ALLOWED[grader].includes(value.grade) :
       (value.status === 'incomplete' || value.status === 'below_modeled_range') && value.grade === null) &&
-    Array.isArray(value.blockers) && value.blockers.every(blocker)
+    Array.isArray(value.blockers) && value.blockers.every(blocker) &&
+    (value.rule_evaluations === undefined || ruleEvaluations(value.rule_evaluations, grader))
 }
 function estimate(value: unknown, grader: Grader, hasCriteria: boolean): value is GradeEstimate {
   if (!record(value) || value.special_designation !== null) return false

@@ -2,35 +2,11 @@ import { createContext, useContext, useEffect, useId, useState, type ReactNode }
 import { RefreshCw, ChevronDown } from 'lucide-react'
 import './grades-panel.css'
 import type { CardSide } from './api'
-import { CRITERIA, GRADERS, getGrades, type CriterionEstimate, type GradeBlocker, type GradeResponse } from './gradeApi'
+import { GRADERS, getGrades, type GradeResponse } from './gradeApi'
+import { LABELS, gradeLabel, humanize } from './gradeExplanationUtils'
+import GradeExplanation from './GradeExplanation'
 
-const LABELS = { centering: 'Centering', corners: 'Corners', edges: 'Edges', front: 'Front', back: 'Back', card: 'Both sides' } as const
-const LEVELS = ['none', 'micro', 'trace', 'minor', 'moderate', 'major', 'severe']
-const humanize = (value: string) => value.replaceAll('_', ' ')
 type Scope = CardSide | 'card'
-
-function gradeLabel(value: CriterionEstimate): string {
-  if (value.status === 'estimated') return String(value.grade)
-  return value.status === 'below_modeled_range' ? 'Below 7' : 'Not available'
-}
-
-function explain(b: GradeBlocker): string {
-  const prefix = `${LABELS[b.side]}${b.criterion ? ' · ' + LABELS[b.criterion] : ''}`
-  switch (b.code) {
-    case 'centering_limit':
-      return `${prefix}: ${b.axis} ratio ${b.observed}% exceeds ${b.allowed}%.`
-    case 'severity_limit':
-      return `${prefix}: ${humanize(b.region ?? 'region')} — ${LEVELS[b.observed ?? -1] ?? b.observed} (level ${b.observed}); allowed ${LEVELS[b.allowed ?? -1] ?? b.allowed} (level ${b.allowed}).`
-    case 'affected_region_limit':
-      return `${prefix}: ${b.observed} affected regions, maximum ${b.allowed} (${b.regions?.map(humanize).join(', ') ?? ''}).`
-    case 'measurement_unavailable':
-      return `${prefix}: measurement unavailable${b.reasons?.length ? ' (' + b.reasons.map(humanize).join('; ') + ')' : ''}.`
-    case 'missing_card_side':
-      return `${prefix}: photo not analyzed.`
-    default:
-      return `${prefix}: ${humanize(b.code)}.`
-  }
-}
 
 type GradeLoad = { key: string; data: GradeResponse | null; error: string | null }
 type ScopeMode = 'card' | 'side'
@@ -123,24 +99,7 @@ export default function GradesPanel({ side, dirty }: { side: CardSide; dirty: bo
               <ChevronDown size={16} aria-hidden="true" className="grade-chevron" />
             </summary>
             <div className="inline-grade-details">
-              {estimate.criteria && <dl className="grade-criteria">
-                {CRITERIA.map(c => <div key={c}><dt>{LABELS[c]}</dt><dd>{gradeLabel(estimate.criteria![c])}</dd></div>)}
-              </dl>}
-              <h4>{estimate.status === 'estimated' ? 'Why not higher?' : 'What limits the estimate?'}</h4>
-              {estimate.blockers.length ? <ul className="grade-blockers">
-                {estimate.blockers.map((b, i) => <li key={i}>{explain(b)}</li>)}
-              </ul> : <p className="footnote">Highest modeled numeric grade meets all available criteria.</p>}
-              {estimate.criteria && <details className="grade-standard-info">
-                <summary>Criterion details</summary>
-                {CRITERIA.map(c => {
-                  const item = estimate.criteria![c]
-                  return <div key={c}><h4>{LABELS[c]} — {gradeLabel(item)}</h4>
-                    {item.blockers.length ? <ul className="grade-blockers">
-                      {item.blockers.map((b, i) => <li key={i}>{explain(b)}</li>)}
-                    </ul> : <p className="footnote">Highest modeled criterion grade.</p>}
-                  </div>
-                })}
-              </details>}
+              <GradeExplanation estimate={estimate} />
             </div>
           </details>
         })}
