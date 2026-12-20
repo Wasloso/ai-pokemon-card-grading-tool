@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { artifactUrl, correctGeometry, correctCentering, resetAnalysis, type AnalysisResponse, type AnalysisTarget, type ConditionReport } from './api'
 import BorderEditor from './BorderEditor'
+import { Check, Undo2, RotateCcw, ExternalLink, ScanLine, CircleCheck, CircleAlert } from 'lucide-react'
+import './inspection.css'
 import GradeEstimates from './GradeEstimates'
 import DamageInspector from './DamageInspector'
 import DamageMaskEditor from './DamageMaskEditor'
@@ -168,28 +170,32 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
   }
 
   return (
-    <section className="panel" aria-labelledby={titleId}>
-      <div className="panel-heading">
+    <section className="inspection-workspace" aria-labelledby={titleId}>
+      <div className="inspection-heading">
         <div>
-          <h2 id={titleId}>{paired ? `${sideLabel} inspection` : 'Analysis results'}</h2>
-          <p>{!paired && `${sideLabel} · `}{report.geometry_source} geometry</p>
+          <h2 id={titleId}>{`${sideLabel} inspection`}</h2>
+          <p>{report.geometry_source} geometry</p>
         </div>
-        <Status value={report.geometry_status} />
+        <span className="inspection-status" data-supported={report.geometry_status === 'supported'}>{report.geometry_status === 'supported' ? <CircleCheck size={17} aria-hidden="true" /> : <CircleAlert size={17} aria-hidden="true" />}<Status value={report.geometry_status} /></span>
       </div>
       {report.geometry_status !== 'supported' && <p className="review-note">Outer geometry requires review. Dependent measurements may be inaccurate.</p>}
-      {report.capture_quality && <section className="capture-quality" aria-labelledby={captureQualityId}>
-        <h3 id={captureQualityId}>Photo quality</h3>
+      {report.capture_quality && <details className="capture-quality inspection-quality" open={report.capture_quality.issues.length > 0} aria-labelledby={captureQualityId}>
+        <summary id={captureQualityId}>Photo quality <span className={report.capture_quality.issues.length ? 'review-note' : 'good'}>{report.capture_quality.issues.length ? `${report.capture_quality.issues.length} warning(s)` : 'No obvious issues'}</span></summary>
         {report.capture_quality.issues.length ? <>
           <p className="review-note">Consider retaking this photo.</p>
           <ul>{report.capture_quality.issues.map((issue) => <li key={issue.code}>{issue.message}</li>)}</ul>
         </> : <p className="footnote">No obvious photo quality issues detected.</p>}
-      </section>}
-      <div className="results-grid">
-        <div className="result-image-column">
-          <div className="editor-actions">
-            <button type="button" className="primary-button" disabled={!ready || busy || editing || !dirty || (innerChanged && !projected)} onClick={() => void save()}>{busy ? 'Updating…' : 'Apply changes'}</button>
-            <button type="button" disabled={busy || editing || !dirty} onClick={discard}>Discard edits</button>
-            <button type="button" disabled={!ready || busy || editing} onClick={() => void save(true)}>Reset analysis</button>
+      </details>}
+      <div className="results-grid inspection-grid">
+        <div className="result-image-column inspection-card">
+          <div className="inspection-card-heading">
+            <h3><ScanLine size={19} aria-hidden="true" /> Card preview</h3>
+            <span className={dirty ? 'review-note' : 'footnote'}>{dirty ? 'Unsaved edits' : 'Saved analysis'}</span>
+          </div>
+          <div className="editor-actions inspection-actions">
+            <button type="button" className="primary-button" disabled={!ready || busy || editing || !dirty || (innerChanged && !projected)} onClick={() => void save()}><Check size={17} aria-hidden="true" /> {busy ? 'Updating…' : 'Apply changes'}</button>
+            <button type="button" disabled={busy || editing || !dirty} onClick={discard}><Undo2 size={17} aria-hidden="true" /> Discard edits</button>
+            <button type="button" disabled={!ready || busy || editing} onClick={() => void save(true)}><RotateCcw size={17} aria-hidden="true" /> Reset analysis</button>
           </div>
           <BorderEditor key={revision} target={target} padding={p} revision={revision} corners={corners} lines={lines}
             busy={busy || editing} disabled={!ready} estimated={starting.estimated} onCorners={setCorners} onLines={setLines} />
@@ -197,9 +203,9 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
           {busy && <p role="status" className="footnote">Updating analysis…</p>}
           {!projected && dirty && <p className="review-note">Inner guides must fit inside the outer outline for a valid live measurement.</p>}
           {outerChanged && <p className="footnote">Saving outer changes recalculates geometry and condition. {innerChanged ? 'Edited inner lines will be mapped onto the new preview and saved next.' : 'Inner borders will be detected again automatically.'}</p>}
-          <a className="result-link" href={artifactUrl(target, 'outline.png', revision)} target="_blank" rel="noreferrer">View saved original outline ↗</a>
+          <a className="result-link" href={artifactUrl(target, 'outline.png', revision)} target="_blank" rel="noreferrer">View saved original outline <ExternalLink size={14} aria-hidden="true" /></a>
         </div>
-        <div className="result-details">
+        <div className="result-details inspection-card inspection-summary">
           <section className="result-section">
             <h3>Centering</h3>
             <p className="footnote">{dirty ? 'Live preview · Unsaved' : <><Status value={report.centering.status} />{report.centering.provisional && ' · Requires review'}</>}</p>
@@ -216,7 +222,7 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
           <ConditionTable title="AI corner wear" section={report.corner_wear} names={CORNER_NAMES} onInspect={inspect} ai />
         </div>
       </div>
-      <div ref={damageRef} tabIndex={-1} className="damage-anchor">
+      <div ref={damageRef} tabIndex={-1} className="damage-anchor inspection-card inspection-damage">
         {editing ? <DamageMaskEditor target={target} region={selectedRegion}
           originalUrl={artifactUrl(target, inspectRegion(report, selectedRegion).paths.original!, revision)}
           onCancel={() => { setEditing(false); onBusyChange(false) }}

@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { Images } from 'lucide-react'
+import './inspection.css'
 import AnalysisResults from './AnalysisResults'
 import type { AnalysisResponse, CardSide, PairedAnalysisResponse } from './api'
 import { estimatePairedCenteringGrades, worstCentering } from './gradingStandards'
@@ -21,11 +23,17 @@ export default function PairedAnalysisResults({ result, ready, busy, onResult, o
   const provisional = SIDES.some((side) => result[side].geometry_status !== 'supported' || result[side].centering.provisional)
 
   return <>
-    <section className="panel" aria-labelledby="paired-results-title">
-      <div className="panel-heading">
-        <h2 id="paired-results-title">Combined centering estimates</h2>
-        <a className="result-link" href={`/api/paired-analyses/${result.analysis_id}`} target="_blank" rel="noreferrer">View full JSON report ↗</a>
+    <section className="inspection-card paired-inspection-header" aria-label="Paired analysis">
+      <div className="inspection-heading">
+        <div className="paired-heading"><Images size={20} aria-hidden="true" /><h2>Front &amp; back</h2></div>
+        <div className="preview-tabs paired-side-picker" role="group" aria-label="Side to inspect">
+          {SIDES.map((side) => <button key={side} type="button" aria-pressed={selectedSide === side}
+            disabled={busy} onClick={() => setSelectedSide(side)}>{SIDE_LABELS[side]}</button>)}
+        </div>
       </div>
+      <details className="paired-summary">
+        <summary>Combined centering estimates</summary>
+        <a className="result-link" href={`/api/paired-analyses/${result.analysis_id}`} target="_blank" rel="noreferrer">View full JSON report ↗</a>
       <dl className="paired-ratios">
         {SIDES.map((side) => {
           const ratio = ratios[side]
@@ -48,10 +56,7 @@ export default function PairedAnalysisResults({ result, ready, busy, onResult, o
         </div>)}
       </div>
       <p className="footnote">Estimates use saved centering measurements from both sides. A full grade also depends on corners, edges and surface.</p>
-      <div className="preview-tabs paired-side-picker" role="group" aria-label="Side to inspect">
-        {SIDES.map((side) => <button key={side} type="button" aria-pressed={selectedSide === side}
-          disabled={busy} onClick={() => setSelectedSide(side)}>{SIDE_LABELS[side]}</button>)}
-      </div>
+      </details>
     </section>
     {SIDES.map((side) => <div key={side} hidden={selectedSide !== side}>
       <AnalysisResults paired result={{ analysis_id: result.analysis_id, report: result[side] }}

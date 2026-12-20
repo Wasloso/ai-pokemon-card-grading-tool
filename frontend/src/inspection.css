@@ -1,0 +1,48 @@
+.inspection-workspace { margin-top: 20px; min-width: 0; }
+.inspection-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.inspection-heading h2 { font-size: 1.15rem; }
+.inspection-heading p { font-size: .82rem; margin-bottom: 0; }
+.inspection-status { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); padding: 6px 10px; border-radius: var(--radius-sm); color: var(--warning); font-size: .8rem; }
+.inspection-status[data-supported=true] { color: var(--accent); background: var(--accent-soft); }
+.capture-quality.inspection-quality { margin-top: 12px; padding: 10px 14px; background: var(--surface); }
+.inspection-quality summary { cursor: pointer; font-size: .84rem; font-weight: 600; }
+.inspection-quality summary span { margin-left: 8px; font-size: .78rem; font-weight: 400; }
+.results-grid.inspection-grid { grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); gap: 18px; margin-top: 16px; }
+.inspection-card { background: var(--surface); border: 1px solid var(--border); padding: 16px; border-radius: var(--radius-lg); min-width: 0; }
+.inspection-card-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.inspection-card-heading h3 { display: flex; align-items: center; gap: 8px; font-size: 1rem; margin: 0; }
+.inspection-card-heading h3 svg { color: var(--accent); }
+.inspection-card-heading > span { font-size: .78rem; }
+.editor-actions.inspection-actions { gap: 6px; margin: 14px 0; }
+.inspection-actions button, .card-tool-group button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.inspection-actions button { padding: 8px 11px; }
+.card-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.card-tools .card-tool-group { display: flex; flex-wrap: wrap; gap: 4px; background: var(--surface-inset); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 4px; margin: 0; }
+.card-tool-group button { background: transparent; padding: 6px 9px; border-color: transparent; font-size: .78rem; }
+.card-tool-group button[aria-pressed=true] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.outer-tool-icon { color: var(--guide-outer); }
+.inner-tool-icon { color: var(--guide-inner); }
+.card-canvas { background: var(--image-background); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; padding: 14px; }
+.card-canvas .editor-viewport { margin: 0 auto; }
+.card-canvas .editor-viewport.editor-zoomed { max-height: min(60vh, 700px); }
+.card-guide-hint { margin: 10px 0 0; font-size: .78rem; }
+.card-loading { display: flex; align-items: center; gap: 8px; }
+.inspection-card .result-link { display: inline-flex; align-items: center; gap: 5px; }
+.result-details.inspection-summary { top: 16px; max-height: min(760px, calc(100vh - 32px)); overflow: auto; position: sticky; }
+.inspection-damage { margin-top: 18px; }
+.inspection-damage .damage-inspector { padding-top: 0; border-top: 0; margin-top: 0; }
+.paired-inspection-header { margin-top: 16px; }
+.paired-heading { display: flex; align-items: center; gap: 8px; }
+.paired-heading svg { color: var(--accent); }
+.paired-inspection-header .paired-side-picker { margin: 0; }
+.paired-summary { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 12px; }
+.paired-summary summary { color: var(--text-muted); font-size: .86rem; cursor: pointer; }
+@media (max-width: 950px) { .results-grid.inspection-grid { grid-template-columns: minmax(0, 1fr); } .result-details.inspection-summary { position: static; max-height: none; overflow: visible; } }
+@media (max-width: 600px) {
+  .inspection-card { padding: 12px; }
+  .card-canvas { padding: 6px; }
+  .card-tool-group button { padding: 5px 7px; }
+}
+
+.inspection-spinner { animation: spin .8s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .inspection-spinner { animation: none; } }

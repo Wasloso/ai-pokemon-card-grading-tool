@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type PointerEvent, type KeyboardEven
 import { artifactUrl, type AnalysisTarget } from './api'
 import { moveCorner, moveDraftLine, moveOuterEdge, previewSize,
   type Corners, type Lines, type Point } from './borderMath'
+import { Scan, RectangleHorizontal, Maximize, LoaderCircle } from 'lucide-react'
 import { EDITOR_ZOOMS, zoomScrollOffset, type EditorZoom } from './editorZoom'
 
 type Guide = 'corner' | 'edge' | 'inner'
@@ -23,6 +24,8 @@ export default function BorderEditor({ target, padding: p, revision, corners, li
   const [imageState, setImageState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [zoom, setZoom] = useState<EditorZoom>(1)
   const [panning, setPanning] = useState(false)
+  const [showOuter, setShowOuter] = useState(true)
+  const [showInner, setShowInner] = useState(true)
   const viewport = useRef<HTMLDivElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const svg = useRef<SVGSVGElement>(null)
@@ -128,26 +131,38 @@ export default function BorderEditor({ target, padding: p, revision, corners, li
     [l, t, l, b], [r, t, r, b], [l, t, r, t], [l, b, r, b],
   ]
   const points = corners.map((point) => point.join(',')).join(' ')
+  const fitCap = `max(240px, min(520px, ${Math.round(100 * width / height * .44)}vh))`
+  const scaledCap = `calc(${zoom} * ${fitCap})`
 
   return (
     <div className="border-editor" aria-busy={busy}>
-      <div className="guide-legend"><span className="legend-outer">Outer borders</span><span className="legend-inner">Inner borders</span></div>
-      <p className="footnote">Drag either border directly. Use Tab and arrow keys for fine adjustment (Shift: 5 px).</p>
-      {estimated && <p className="review-note">Some automatic inner lines are unavailable. Starting positions are estimates; verify all four before saving an inner correction.</p>}
-      <div className="editor-zoom" role="group" aria-label="Card preview magnification">
-        {EDITOR_ZOOMS.map((level) => <button key={level} type="button" aria-pressed={zoom === level}
-          disabled={busy || imageState !== 'ready' || panning} onClick={() => changeZoom(level)}>{level === 1 ? 'Fit' : `${level * 100}%`}</button>)}
+      <div className="card-tools">
+        <div className="card-tool-group" role="group" aria-label="Visible border guides">
+          <button type="button" aria-pressed={showOuter} disabled={busy || panning} onClick={() => setShowOuter(v => !v)}>
+            <Scan size={17} aria-hidden="true" className="outer-tool-icon" /> Outer
+          </button>
+          <button type="button" aria-pressed={showInner} disabled={busy || panning} onClick={() => setShowInner(v => !v)}>
+            <RectangleHorizontal size={17} aria-hidden="true" className="inner-tool-icon" /> Inner
+          </button>
+        </div>
+        <div className="editor-zoom card-tool-group" role="group" aria-label="Card preview magnification">
+          {EDITOR_ZOOMS.map((level) => <button key={level} type="button" aria-pressed={zoom === level}
+            disabled={busy || imageState !== 'ready' || panning} onClick={() => changeZoom(level)}>{level === 1 ? <><Maximize size={15} aria-hidden="true" /> Fit</> : `${level * 100}%`}</button>)}
+        </div>
       </div>
-      {zoom > 1 && <p className="footnote">Drag the image background or scroll to pan. Drag a guide to adjust it. Choose Fit to restore the full view.</p>}
-      <div ref={viewport} className={`editor-viewport${zoom > 1 ? ' editor-zoomed' : ''}`} tabIndex={zoom > 1 ? 0 : -1} aria-label="Scrollable card preview">
-        <div ref={stage} className="editor-stage" style={{ aspectRatio: `${width} / ${height}`, width: `${zoom * 100}%` }}>
+      {estimated && showInner && <p className="review-note">Some automatic inner lines are unavailable. Starting positions are estimates; verify all four before saving an inner correction.</p>}
+      <div className="card-canvas">
+        <div ref={viewport} className={`editor-viewport${zoom > 1 ? ' editor-zoomed' : ''}`}
+          style={{ maxWidth: `min(100%, ${scaledCap})` }}
+          tabIndex={zoom > 1 ? 0 : -1} aria-label="Scrollable card preview">
+          <div ref={stage} className="editor-stage" style={{ aspectRatio: `${width} / ${height}`, width: `min(${zoom * 100}%, ${scaledCap})` }}>
           <img src={artifactUrl(target, 'rectified_clean_preview.png', revision)}
             alt="Unmarked rectified card and surrounding pixels" onLoad={() => setImageState('ready')} onError={() => setImageState('error')} draggable={false} />
           <svg ref={svg} viewBox={`0 0 ${width} ${height}`} aria-label="Editable card borders"
             className={panning ? 'editor-panning' : undefined} onPointerDown={startPan}
             onPointerMove={move} onPointerUp={stop} onPointerCancel={stop} onLostPointerCapture={stop}>
             {imageState === 'ready' && <>
-              <polygon points={points} className="outer-guide-shadow" />
+              {showOuter && <><polygon points={points} className="outer-guide-shadow" />
               <polygon points={points} className="outer-guide" />
               {corners.map(([x1, y1], i) => {
                 const [x2, y2] = corners[(i + 1) % 4]
@@ -156,20 +171,24 @@ export default function BorderEditor({ target, padding: p, revision, corners, li
                   tabIndex={locked ? -1 : 0} role="button" aria-label={`${['Top', 'Right', 'Bottom', 'Left'][i]} outer edge. Adjust with arrow keys.`}
                   onPointerDown={(event) => start(event, 'edge', i)} onKeyDown={(event) => keyMove(event, 'edge', i)} />
               })}
-              {guides.map(([x1, y1, x2, y2], i) => <g key={i}>
+              </>}
+              {showInner && guides.map(([x1, y1, x2, y2], i) => <g key={i}>
                 <line x1={x1} y1={y1} x2={x2} y2={y2} className="inner-guide-shadow" />
                 <line x1={x1} y1={y1} x2={x2} y2={y2} className="inner-guide" />
                 <line x1={x1} y1={y1} x2={x2} y2={y2} className={`line-hit ${i < 2 ? 'vertical-hit' : 'horizontal-hit'}`} onPointerDown={(event) => start(event, 'inner', i)} />
                 <circle cx={(x1 + x2) / 2} cy={(y1 + y2) / 2} r={8 / zoom} className="inner-handle" tabIndex={locked ? -1 : 0} role="button" aria-label={`${['Left', 'Right', 'Top', 'Bottom'][i]} inner line. Adjust with arrow keys.`}
                   onPointerDown={(event) => start(event, 'inner', i)} onKeyDown={(event) => keyMove(event, 'inner', i)} />
               </g>)}
-              {corners.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={9 / zoom}
+              {showOuter && corners.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={9 / zoom}
                 className="outer-handle" tabIndex={locked ? -1 : 0} role="button" aria-label={`${['Top left', 'Top right', 'Bottom right', 'Bottom left'][i]} corner. Adjust with arrow keys.`}
                 onPointerDown={(event) => start(event, 'corner', i)} onKeyDown={(event) => keyMove(event, 'corner', i)} />)}
             </>}
           </svg>
         </div>
       </div>
+      </div>
+      {imageState === 'loading' && <p className="footnote card-loading" role="status"><LoaderCircle size={16} className="inspection-spinner" aria-hidden="true" /> Loading card preview…</p>}
+      <p className="footnote card-guide-hint">{!showOuter && !showInner ? 'Clean preview · enable a border guide to edit.' : 'Drag guides to edit. Tab + arrow keys for fine adjustment (Shift: 5 px).'} {zoom > 1 && 'Drag the background to pan.'}</p>
       {imageState === 'error' && <p role="alert" className="error">Clean preview unavailable. Create a new analysis with the updated backend.</p>}
     </div>
   )
