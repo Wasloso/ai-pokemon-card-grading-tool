@@ -1,0 +1,43 @@
+/* Native crops and region selection, using the existing graphite/mint tokens. */
+.damage-inspector .damage-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.damage-inspector .damage-panel-heading h3 { display: flex; align-items: center; gap: 8px; margin: 0; }
+.damage-panel-heading h3 svg { color: var(--accent); }
+.damage-inspector .damage-layout { grid-template-columns: minmax(0, 290px) minmax(0, 1fr); gap: 18px; }
+.damage-inspector .damage-selector { min-width: 0; }
+.damage-inspector .damage-map { padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-inset); gap: 5px; }
+.damage-inspector .damage-map button { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 3px; min-height: 60px; padding: 5px 2px; font-size: .68rem; background: var(--surface); transition: background var(--duration-fast), border-color var(--duration-fast); }
+.damage-map button strong { font-size: .8rem; font-variant-numeric: tabular-nums; }
+.damage-map button small { font-size: .65rem; color: var(--warning); }
+.damage-inspector .damage-map button[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.damage-inspector .damage-map-center { background: transparent; border: 0; min-height: 90px; }
+.damage-map-card { height: 82px; aspect-ratio: 63 / 88; display: grid; place-items: center; border: 1px solid var(--control-border); border-radius: 6px; background: var(--surface); }
+.damage-map-card span { font-size: .68rem; color: var(--text-muted); }
+.damage-region-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 14px 0 10px; }
+.damage-inspector .damage-region-heading h4 { margin: 0 0 3px; text-transform: capitalize; }
+.damage-region-navigation { display: flex; gap: 5px; }
+.damage-region-navigation button { display: grid; place-items: center; padding: 6px; }
+.damage-inspector .damage-metrics { gap: 8px 10px; }
+.damage-inspector .damage-metrics dd { overflow-wrap: anywhere; }
+.damage-inspector .damage-edit-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; width: 100%; }
+.damage-viewer-toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.damage-inspector .damage-tabs { margin: 0; gap: 4px; padding: 4px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-inset); }
+.damage-inspector .damage-tabs button, .damage-inspector .damage-zoom button { font-size: .78rem; padding: 6px 9px; }
+.damage-inspector .damage-compare-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: .78rem; padding: 9px 10px; }
+.damage-compare-toggle[aria-pressed=true] { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.damage-inspector .damage-zoom { gap: 4px; }
+.damage-crops { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.damage-crops-comparison { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.damage-crop { min-width: 0; margin: 0; border: 1px solid var(--border); background: var(--surface-inset); border-radius: var(--radius-md); overflow: hidden; animation: crop-reveal var(--duration-normal) var(--ease-ui) both; }
+.damage-crop-caption { display: flex; align-items: center; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; padding: 9px 10px; font-size: .8rem; border-bottom: 1px solid var(--border); }
+.damage-crop .damage-image-scroll { border: 0; border-radius: 0; max-height: min(68vh, 640px); }
+.damage-crop .damage-fit { display: grid; place-items: center; min-height: 120px; }
+.damage-crop .damage-fit img { max-height: min(64vh, 600px); }
+.damage-crop .error { padding: 10px; }
+.damage-legend { display: inline-block; vertical-align: middle; width: 9px; height: 9px; margin-right: 4px; border-radius: 2px; }
+.damage-legend.candidate { background: #fa5555; }
+.damage-legend.binary { background: #fff; border: 1px solid var(--control-border); }
+@keyframes crop-reveal { from { opacity: .35; } to { opacity: 1; } }
+@media (max-width: 850px) { .damage-inspector .damage-layout { grid-template-columns: minmax(0, 1fr); } .damage-inspector .damage-map { max-width: 360px; } }
+@media (max-width: 560px) { .damage-crops-comparison { grid-template-columns: minmax(0, 1fr); } }
+@media (prefers-reduced-motion: reduce) { .damage-crop { animation: none; } .damage-inspector .damage-map button { transition: none; } }
+.damage-map-label { font-size: .75rem; color: var(--text-muted); margin: 0 0 6px; }

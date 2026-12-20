@@ -83,3 +83,13 @@ export function damageRegionBounds(region: DamageRegion, padding: number) {
   const [x, y, width, height] = bounds[region]
   return { x, y, width, height }
 }
+
+
+// Comparison requires an explicitly exported original and a derived image from
+// the same region; unavailable detector results must never appear as clean.
+export function comparisonView(inspection: RegionInspection, preferred: DamageView): 'preview' | 'mask' | null {
+  if (!inspection.paths.original) return null
+  if (preferred === 'mask' && inspection.paths.mask) return 'mask'
+  if (inspection.paths.preview) return 'preview'
+  return inspection.paths.mask ? 'mask' : null
+}

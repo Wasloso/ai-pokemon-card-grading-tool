@@ -1,9 +1,11 @@
+import './damage-inspection.css'
+import { Columns2, ScanLine, Pencil, ChevronLeft, ChevronRight } from 'lucide-react'
 import { artifactUrl } from './api'
 import { useEffect, useId, useRef, useState, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { LENS_SIZE, lensSample, lensPosition } from './magnifierMath'
 import type { AnalysisReport, AnalysisTarget } from './api'
-import { availableView, inspectRegion, inspectionUrl, REGION_LABELS, type DamageLocation, type DamageRegion, type DamageView } from './damageInspection'
+import { availableView, comparisonView, inspectRegion, inspectionUrl, REGION_LABELS, type DamageLocation, type DamageRegion, type DamageView } from './damageInspection'
 
 const VIEWS: { id: DamageView; label: string }[] = [
   { id: 'original', label: 'Original crop' },
@@ -18,8 +20,9 @@ function percent(value: number | null | undefined): string {
   return value == null ? '—' : `${(value * 100).toFixed(2)}%`
 }
 
-function CropImage({ url, alt }: { url: string; alt: string }) {
-  const [zoom, setZoom] = useState<'fit' | 'native' | 'double'>('fit')
+type CropZoom = 'fit' | 'native' | 'double'
+
+function CropImage({ url, alt, zoom, caption }: { url: string; alt: string; zoom: CropZoom; caption: string }) {
   const [size, setSize] = useState<{ width: number; height: number } | null>(null)
   const [failed, setFailed] = useState(false)
   const scale = zoom === 'double' ? 2 : 1
@@ -41,6 +44,8 @@ function CropImage({ url, alt }: { url: string; alt: string }) {
       window.removeEventListener('blur', hide)
     }
   }, [])
+
+  useEffect(() => { hideLens() }, [zoom])
 
   function showLens(event: PointerEvent<HTMLImageElement>) {
     const image = event.currentTarget
@@ -72,12 +77,10 @@ function CropImage({ url, alt }: { url: string; alt: string }) {
     popup.style.top = `${position.top}px`
     popup.hidden = false
   }
-  return <>
-    <div className="damage-zoom" role="group" aria-label="Crop magnification">
-      {([['fit', 'Fit'], ['native', '100%'], ['double', '200%']] as const).map(([id, label]) =>
-        <button key={id} type="button" aria-pressed={zoom === id} disabled={!size || failed} onClick={() => { hideLens(); setZoom(id) }}>{label}</button>)}
+  return <figure className="damage-crop">
+    <figcaption className="damage-crop-caption"><strong>{caption}</strong>
       {size && !failed && <span className="footnote">{size.width} × {size.height} px</span>}
-    </div>
+    </figcaption>
     {failed ? <p role="alert" className="error">This image could not be loaded. Check the backend or create a new analysis.</p> :
       <div className={`damage-image-scroll ${zoom === 'fit' ? 'damage-fit' : 'damage-native'}`} tabIndex={0} aria-label="Scrollable crop image">
         <img src={url} alt={alt} draggable={false}
@@ -87,12 +90,58 @@ function CropImage({ url, alt }: { url: string; alt: string }) {
           onPointerLeave={hideLens} onPointerCancel={hideLens}
           onError={() => { hideLens(); setFailed(true) }} />
       </div>}
-    {!failed && <p className="footnote damage-lens-hint">Hover over the image to magnify local details.</p>}
     {createPortal(<div ref={lens} className="damage-lens" hidden aria-hidden="true">
       <canvas ref={canvas} width={LENS_SIZE} height={LENS_SIZE} />
     </div>, document.body)}
-    {zoom !== 'fit' && !failed && <p className="footnote">Scroll to inspect the full crop. Magnification does not add image detail.</p>}
-  </>
+  </figure>
+}
+
+function CropViewer({ target, inspection, revision, preferred, comparing, onView, onCompare, busy }: {
+  target: AnalysisTarget
+  inspection: ReturnType<typeof inspectRegion>
+  revision: number
+  preferred: DamageView
+  comparing: boolean
+  onView: (view: DamageView) => void
+  onCompare: (value: boolean) => void
+  busy: boolean
+}) {
+  const [zoom, setZoom] = useState<CropZoom>('fit')
+  const comparison = comparisonView(inspection, preferred)
+  const compareActive = comparing && comparison !== null
+  const view = compareActive ? comparison : availableView(inspection, preferred)
+  const views: DamageView[] = compareActive ? ['original', comparison] : view ? [view] : []
+  const label = REGION_LABELS[inspection.region]
+  return <div className="damage-viewer">
+    <div className="damage-viewer-toolbar">
+      <div className="damage-tabs" role="group" aria-label="Crop view">
+        {VIEWS.map(({ id, label }) => <button key={id} type="button" aria-pressed={view === id}
+          disabled={busy || !inspection.paths[id]} onClick={() => { if (id === 'original') onCompare(false); onView(id) }}>{label}</button>)}
+      </div>
+      <button type="button" className="damage-compare-toggle" aria-pressed={compareActive}
+        disabled={busy || !comparison} onClick={() => {
+          if (!compareActive && comparison) onView(comparison)
+          onCompare(!compareActive)
+        }}><Columns2 size={16} aria-hidden="true" /> Compare</button>
+    </div>
+    {!!views.length && <div className="damage-zoom" role="group" aria-label="Crop magnification">
+      {([['fit', 'Fit'], ['native', '100%'], ['double', '200%']] as const).map(([id, label]) =>
+        <button key={id} type="button" aria-pressed={zoom === id} disabled={busy} onClick={() => setZoom(id)}>{label}</button>)}
+    </div>}
+    {comparing && !comparison && <p className="footnote">Comparison unavailable for this region; showing the available image.</p>}
+    {views.length ? <div className={`damage-crops${compareActive ? ' damage-crops-comparison' : ''}`}>
+      {views.map(kind => {
+        const url = inspectionUrl(target, inspection, kind, revision)
+        const caption = VIEWS.find(entry => entry.id === kind)!.label
+        return url && <CropImage key={url} url={url} alt={`${label} ${inspection.kind}, ${caption}`} caption={caption} zoom={zoom} />
+      })}
+    </div> : <p className="footnote">No image was exported for this region. Enable edge whitening when analyzing to obtain edge crops, where supported.</p>}
+    {views.length > 0 && <p className="footnote damage-lens-hint">Hover over the image to magnify local details.</p>}
+    {zoom !== 'fit' && views.length > 0 && <p className="footnote">{compareActive ? 'Both images use the same magnification; scroll each crop independently.' : 'Scroll to inspect the full crop.'} Magnification does not add image detail.</p>}
+    {view === 'preview' && <p className="footnote"><span className="damage-legend candidate" /> Red marks show potential whitening candidates, not confirmed damage or AI localization.</p>}
+    {view === 'mask' && <p className="footnote"><span className="damage-legend binary" /> White pixels are detected candidates; black pixels are not marked. Black may include areas that were not evaluated.</p>}
+    {!inspection.paths.preview && <p className="footnote">Whitening overlay and mask are available only when exported by the detector.</p>}
+  </div>
 }
 
 export default function DamageInspector({ target, report, revision, selected, location, onSelect, outerChanged, busy, onEdit, editDisabled }: {
@@ -108,29 +157,53 @@ export default function DamageInspector({ target, report, revision, selected, lo
   editDisabled: boolean
 }) {
   const [preferred, setPreferred] = useState<DamageView>('original')
+  const [comparing, setComparing] = useState(false)
   useEffect(() => { if (location) setPreferred('preview') }, [location])
   const titleId = useId()
   const inspection = inspectRegion(report, selected)
-  const view = availableView(inspection, preferred)
-  const url = view ? inspectionUrl(target, inspection, view, revision) : null
   const item = inspection.measurement
   const severity = (inspection.kind === 'corner' ? report.damage_severity?.corners : report.damage_severity?.edges)?.regions?.[selected]
   const ai = inspection.ai
   const label = REGION_LABELS[selected]
 
+  const regions: DamageRegion[] = ['top_left', 'top', 'top_right', 'right', 'bottom_right', 'bottom', 'bottom_left', 'left']
+  const selectedIndex = regions.indexOf(selected)
+  function step(direction: number) {
+    onSelect(regions[(selectedIndex + direction + regions.length) % regions.length])
+  }
   return <section className="damage-inspector" aria-labelledby={titleId} aria-busy={busy}>
-    <h3 id={titleId}>Damage inspection</h3>
-    <p className="footnote">Select a corner or edge to inspect the saved, native-resolution crop.</p>
+    <div className="damage-panel-heading">
+      <h3 id={titleId}><ScanLine size={19} aria-hidden="true" /> Damage inspection</h3>
+      <span className="footnote">Saved native-resolution crops</span>
+    </div>
     {(outerChanged || busy) && <p className="review-note">Showing saved condition results. Apply outer geometry changes to recalculate them.</p>}
     <div className="damage-layout">
       <div className="damage-selector">
+        <p className="damage-map-label">Whitening by region</p>
         <div className="damage-map" role="group" aria-label="Card region">
-          {MAP.map((region, index) => region === null
-            ? <span className="damage-map-center" key="center" aria-hidden="true">CARD</span>
-            : <button type="button" key={region} aria-pressed={selected === region} disabled={busy}
-              className={index % 2 === 0 ? 'damage-corner' : 'damage-edge'} onClick={() => onSelect(region)}>{REGION_LABELS[region]}</button>)}
+          {MAP.map((region, index) => {
+            if (region === null) return <div className="damage-map-center" key="center" aria-hidden="true">
+              <div className="damage-map-card"><span>{report.card_side === 'front' ? 'Front' : 'Back'}</span></div>
+            </div>
+            const measurement = inspectRegion(report, region)
+            const measured = measurement.status === 'measured' || measurement.status === 'partial'
+            const ratio = measured ? measurement.measurement?.whitening_ratio : null
+            return <button type="button" key={region} aria-pressed={selected === region} disabled={busy}
+              aria-label={`Inspect ${REGION_LABELS[region]}, whitening ${ratio == null ? 'unavailable' : percent(ratio)}`}
+              className={index % 2 === 0 ? 'damage-corner' : 'damage-edge'}
+              onClick={() => onSelect(region)}>
+              <span>{REGION_LABELS[region]}</span><strong>{percent(ratio)}</strong>
+              {measurement.status === 'partial' && <small>Partial</small>}
+            </button>
+          })}
         </div>
-        <h4>{label} {inspection.kind}</h4>
+        <div className="damage-region-heading">
+          <div><h4>{label} {inspection.kind}</h4><span className="footnote">{selectedIndex + 1} of {regions.length} regions</span></div>
+          <div className="damage-region-navigation">
+            <button type="button" aria-label="Previous region" disabled={busy} onClick={() => step(-1)}><ChevronLeft size={17} aria-hidden="true" /></button>
+            <button type="button" aria-label="Next region" disabled={busy} onClick={() => step(1)}><ChevronRight size={17} aria-hidden="true" /></button>
+          </div>
+        </div>
         <dl className="damage-metrics">
           <dt>Status</dt><dd>{inspection.status.replaceAll('_', ' ')}</dd>
           <dt>Whitening</dt><dd>{percent(item?.whitening_ratio)}</dd>
@@ -141,22 +214,13 @@ export default function DamageInspector({ target, report, revision, selected, lo
           {typeof item?.segment_count === 'number' && <><dt>Measured segments</dt><dd>{item.measured_segments ?? '—'} / {item.segment_count}</dd></>}
           {inspection.kind === 'corner' && <><dt>AI prediction</dt><dd>{ai?.prediction ?? '—'}</dd><dt>AI P(worn)</dt><dd>{percent(ai?.worn_probability)}</dd></>}
         </dl>
-        <button type="button" disabled={editDisabled || busy || !inspection.paths.mask || !inspection.paths.original || item?.damage_metrics?.status !== 'measured' || report.geometry_status !== 'supported'} onClick={onEdit}>Edit damage mask</button>
+        <button type="button" disabled={editDisabled || busy || !inspection.paths.mask || !inspection.paths.original || item?.damage_metrics?.status !== 'measured' || report.geometry_status !== 'supported'} onClick={onEdit} className="damage-edit-button"><Pencil size={15} aria-hidden="true" /> Edit damage mask</button>
         {item?.measurement_source === 'manual' && <p className="footnote">Manually edited mask. <a href={artifactUrl(target, `${inspection.kind === 'corner' ? 'whitening' : 'edge_whitening'}/${selected}_automatic_mask.png`, revision)} target="_blank" rel="noreferrer">View automatic mask</a></p>}
         {inspection.reason && <p className="footnote">Reason: {inspection.reason.replaceAll('_', ' ')}</p>}
         {(item?.provisional || ai?.provisional || report.geometry_status !== 'supported') && <p className="review-note">Results require verification.</p>}
       </div>
-      <div className="damage-viewer">
-        <div className="damage-tabs" role="group" aria-label="Crop view">
-          {VIEWS.map(({ id, label }) => <button key={id} type="button" aria-pressed={view === id}
-            disabled={busy || !inspection.paths[id]} onClick={() => setPreferred(id)}>{label}</button>)}
-        </div>
-        {url ? <CropImage key={`${url}:${view}`} url={url} alt={`${label} ${inspection.kind}, ${VIEWS.find((entry) => entry.id === view)?.label}`} />
-          : <p className="footnote">No image was exported for this region. Enable edge whitening when analyzing to obtain edge crops, where supported.</p>}
-        {view === 'preview' && <p className="footnote">Red marks show potential whitening candidates, not confirmed damage or AI localization.</p>}
-        {view === 'mask' && <p className="footnote">White pixels are detected candidates; black pixels are not marked. Black may include areas that were not evaluated.</p>}
-        {!inspection.paths.preview && <p className="footnote">Whitening overlay and mask are available only when exported by the detector.</p>}
-      </div>
+      <CropViewer key={`${selected}:${revision}`} target={target} inspection={inspection} revision={revision}
+        preferred={preferred} comparing={comparing} onView={setPreferred} onCompare={setComparing} busy={busy} />
     </div>
   </section>
 }

@@ -1,5 +1,4 @@
-import { useState } from 'react'
-import { Images } from 'lucide-react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import './inspection.css'
 import AnalysisResults from './AnalysisResults'
 import type { AnalysisResponse, CardSide, PairedAnalysisResponse } from './api'
@@ -18,6 +17,21 @@ export default function PairedAnalysisResults({ result, ready, busy, onResult, o
 }) {
   const [selectedSide, setSelectedSide] = useState<CardSide>('front')
   const [location, setLocation] = useState<DamageLocation | null>(null)
+  const activeSideButton = useRef<HTMLButtonElement>(null)
+  const focusSideButton = useRef(false)
+  useLayoutEffect(() => {
+    if (!focusSideButton.current) return
+    focusSideButton.current = false
+    activeSideButton.current?.focus({ preventScroll: true })
+    activeSideButton.current?.scrollIntoView({ block: 'nearest' })
+  }, [selectedSide])
+
+  function navigate(side: CardSide) {
+    if (busy || side === selectedSide) return
+    focusSideButton.current = true
+    setSelectedSide(side)
+  }
+
   function locate(side: CardSide, region: DamageRegion) {
     if (busy) return
     setSelectedSide(side)
@@ -56,19 +70,14 @@ export default function PairedAnalysisResults({ result, ready, busy, onResult, o
       </details>
 
   return <>
-    <section className="inspection-card paired-inspection-header" aria-label="Paired analysis">
-      <div className="inspection-heading">
-        <div className="paired-heading"><Images size={20} aria-hidden="true" /><h2>Front &amp; back</h2></div>
-        <div className="preview-tabs paired-side-picker" role="group" aria-label="Side to inspect">
-          {SIDES.map((side) => <button key={side} type="button" aria-pressed={selectedSide === side}
-            disabled={busy} onClick={() => setSelectedSide(side)}>{SIDE_LABELS[side]}</button>)}
-        </div>
-      </div>
-      <a className="result-link" href={`/api/paired-analyses/${result.analysis_id}`} target="_blank" rel="noreferrer">View full JSON report ↗</a>
-    </section>
     {SIDES.map((side) => <div key={side} hidden={selectedSide !== side}>
       <AnalysisResults paired result={{ analysis_id: result.analysis_id, report: result[side] }}
-        ready={ready} locateRequest={location} onLocate={locate} combinedCentering={combinedCentering} onResult={onResult} onBusyChange={onBusyChange} />
+        ready={ready} sideNavigation={<div className="preview-tabs preview-side-picker" role="group" aria-label="Side to inspect">
+          {SIDES.map(choice => <button key={choice} type="button" aria-pressed={side === choice}
+            ref={side === selectedSide && choice === side ? activeSideButton : undefined}
+            disabled={busy} onClick={() => navigate(choice)}>{SIDE_LABELS[choice]}</button>)}
+        </div>} locateRequest={location} onLocate={locate} combinedCentering={combinedCentering} onResult={onResult} onBusyChange={onBusyChange} />
     </div>)}
+    <a className="result-link paired-report-link" href={`/api/paired-analyses/${result.analysis_id}`} target="_blank" rel="noreferrer">View full JSON report ↗</a>
   </>
 }

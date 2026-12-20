@@ -75,12 +75,13 @@ function ConditionTable({ title, section, names, ai = false, edges = false, onIn
   )
 }
 
-export default function AnalysisResults({ result, paired = false, ready, onResult, onBusyChange, combinedCentering, locateRequest, onLocate }: {
+export default function AnalysisResults({ result, paired = false, ready, onResult, onBusyChange, combinedCentering, locateRequest, onLocate, sideNavigation }: {
   result: AnalysisResponse
   paired?: boolean
   locateRequest?: DamageLocation | null
   onLocate?: (side: CardSide, region: DamageRegion) => void
   combinedCentering?: ReactNode
+  sideNavigation?: ReactNode
   ready: boolean
   onResult: (result: AnalysisResponse) => void
   onBusyChange: (busy: boolean) => void
@@ -213,7 +214,10 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
         <div ref={previewRef} tabIndex={-1} className="result-image-column inspection-card">
           <div className="inspection-card-heading">
             <h3><ScanLine size={19} aria-hidden="true" /> Card preview</h3>
-            <span className={dirty ? 'review-note' : 'footnote'}>{dirty ? 'Unsaved edits' : 'Saved analysis'}</span>
+            <div className="preview-heading-actions">
+              {sideNavigation}
+              <span className={dirty ? 'review-note' : 'footnote'}>{dirty ? 'Unsaved edits' : 'Saved analysis'}</span>
+            </div>
           </div>
           <div className="editor-actions inspection-actions">
             <button type="button" className="primary-button" disabled={!ready || busy || editing || !dirty || (innerChanged && !projected)} onClick={() => void save()}><Check size={17} aria-hidden="true" /> {busy ? 'Updating…' : 'Apply changes'}</button>

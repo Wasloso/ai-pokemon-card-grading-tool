@@ -345,7 +345,7 @@ test('live border adjustments change the grade estimate using the same displayed
   assert.deepEqual(estimateCenteringGrades('front', changed.horizontal, changed.vertical).map((item) => item.grades), [['8'], ['8'], ['7']])
 })
 
-import { inspectRegion, availableView, inspectionUrl, CORNER_NAMES, EDGE_NAMES } from '../src/damageInspection.ts'
+import { inspectRegion, availableView, comparisonView, inspectionUrl, CORNER_NAMES, EDGE_NAMES } from '../src/damageInspection.ts'
 
 function inspectionReport() {
   return {
@@ -803,5 +803,20 @@ test('damage highlights are inside the saved preview and distinguish corners fro
     const right = damageRegionBounds('right', p)
     assert.equal(right.x + right.width, p + 630)
     assert.ok(right.height > tr.height && right.width < tr.width)
+  }
+})
+
+
+test('comparison uses original and a reported derived crop from the same region', () => {
+  const corner = inspectRegion(inspectionReport(), 'top_left')
+  const edge = inspectRegion(inspectionReport(), 'left')
+  for (const region of [corner, edge]) {
+    assert.equal(comparisonView(region, 'original'), 'preview')
+    assert.equal(comparisonView(region, 'preview'), 'preview')
+    assert.equal(comparisonView(region, 'mask'), 'mask')
+    assert.equal(comparisonView({ ...region, paths: { ...region.paths, preview: null } }, 'preview'), 'mask')
+    assert.equal(comparisonView({ ...region, paths: { ...region.paths, mask: null } }, 'mask'), 'preview')
+    assert.equal(comparisonView({ ...region, paths: { ...region.paths, original: null } }, 'mask'), null)
+    assert.equal(comparisonView({ ...region, paths: { ...region.paths, preview: null, mask: null } }, 'original'), null)
   }
 })
