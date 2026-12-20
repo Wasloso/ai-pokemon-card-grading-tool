@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { createAnalysis, createPairedAnalysis, openSession, deleteSession, MAX_IMAGE_BYTES, ACCEPTED_IMAGE_TYPES, type AnalysisResponse, type CardSide,
+import { createAnalysis, createPairedAnalysis, openSession, deleteSession, MAX_IMAGE_BYTES, type AnalysisResponse, type CardSide,
   type ConditionOptions, type PairedAnalysisResponse, type SessionSummary } from './api'
 import AnalysisResults from './AnalysisResults'
 import PairedAnalysisResults from './PairedAnalysisResults'
@@ -7,6 +7,9 @@ import Sidebar, { type Page } from './Sidebar'
 import SessionHistory, { useHistoryData, downloadReport } from './SessionHistory'
 import GradesPanel from './GradesPanel'
 import type { ReactNode } from 'react'
+import { Image, Images, ScanLine, ArrowRight, LoaderCircle, Info } from 'lucide-react'
+import PhotoInput, { type Photo } from './PhotoInput'
+import './upload.css'
 
 interface Props {
   ready: boolean
@@ -17,52 +20,7 @@ interface Props {
 }
 
 type PhotoSlot = CardSide | 'single'
-interface Photo {
-  file: File | null
-  rotate: boolean
-}
-
 const EMPTY_PHOTO: Photo = { file: null, rotate: false }
-
-function PhotoInput({ title, photo, onFile, onRotate }: {
-  title: string
-  photo: Photo
-  onFile: (file: File | null) => boolean
-  onRotate: (rotate: boolean) => void
-}) {
-  const [preview, setPreview] = useState<string | null>(null)
-  const [failedPreview, setFailedPreview] = useState<string | null>(null)
-  const { file, rotate } = photo
-  useEffect(() => {
-    setFailedPreview(null)
-    if (!file) {
-      setPreview(null)
-      return
-    }
-    const url = URL.createObjectURL(file)
-    setPreview(url)
-    return () => URL.revokeObjectURL(url)
-  }, [file])
-
-  return <div className="photo-input">
-    <label className="field">
-      <span>{title}</span>
-      <input type="file" accept={ACCEPTED_IMAGE_TYPES}
-        onChange={(event) => {
-          if (!onFile(event.target.files?.[0] ?? null)) event.target.value = ''
-        }} />
-    </label>
-    <div className="upload-preview">
-      {preview && failedPreview !== preview ? <img key={preview} src={preview} alt={title}
-        onError={() => setFailedPreview(preview)} /> : file
-        ? <p>Local preview unavailable. The server will decode the original photo during analysis.</p>
-        : <p>No image selected</p>}
-      {file && <span className="footnote filename">{file.name}</span>}
-    </div>
-    <label className="check-option"><input type="checkbox" checked={rotate}
-      aria-label={`Rotate ${title.toLowerCase()} 180°`} onChange={(event) => onRotate(event.target.checked)} /> Rotate 180°</label>
-  </div>
-}
 
 // Keep inspection mounted when switching views so unsaved border guides
 // are preserved. Grades are calculated only from the saved server report.
@@ -131,12 +89,11 @@ export default function AnalysisWorkspace({ ready, aiAvailable, checking, connec
 
   function selectFile(slot: PhotoSlot, next: File | null) {
     if (next && (next.size === 0 || next.size > MAX_IMAGE_BYTES)) {
-      updatePhoto(slot, { file: null })
       const label = slot === 'front' ? 'Front photo' : slot === 'back' ? 'Back photo' : 'Card photo'
       setError(next.size === 0 ? `${label} is empty.` : `${label} exceeds 15 MiB.`)
       return false
     }
-    updatePhoto(slot, { file: next })
+    updatePhoto(slot, { file: next, rotate: false })
     return true
   }
 
@@ -237,63 +194,86 @@ export default function AnalysisWorkspace({ ready, aiAvailable, checking, connec
         {page === 'analysis' && result && <button type="button" disabled={locked} onClick={() => downloadReport(result)}>Download saved JSON</button>}
       </div>
       {connectionError && <p role="alert" className="error">{connectionError} Check the backend on port 8000. <button onClick={refresh}>Retry</button></p>}
-      <section hidden={page !== 'new'} className="panel" aria-labelledby="analysis-title">
-        <h2 id="analysis-title">Card analysis</h2>
-        <p>JPEG, PNG, TIFF or HEIC/HEIF, up to 15 MiB and 24 megapixels per photo.</p>
+      <section hidden={page !== 'new'} className="new-analysis" aria-label="New card analysis">
+        <p className="upload-intro">Upload card photos to inspect centering, corners and edges.</p>
         <form onSubmit={analyze} aria-busy={busy}>
-          <fieldset className="analysis-form" disabled={busy || correctionBusy || sessionBusy}>
-            <label className="field analysis-mode">
-              <span>Photos to analyze</span>
-              <select value={paired ? 'paired' : 'single'} onChange={(event) => {
-                setPaired(event.target.value === 'paired')
-                clearError()
-              }}>
-                <option value="single">One side</option>
-                <option value="paired">Front and back</option>
-              </select>
-            </label>
-            <div>
-              <div hidden={paired}>
-                <PhotoInput title="Card photo" photo={photos.single}
-                  onFile={(file) => selectFile('single', file)} onRotate={(rotate) => updatePhoto('single', { rotate })} />
-              </div>
-              <div hidden={!paired}>
-                <div className="paired-photo-inputs">
-                  {(['front', 'back'] as const).map((slot) =>
-                    <PhotoInput key={slot} title={slot === 'front' ? 'Front photo' : 'Back photo'} photo={photos[slot]}
-                      onFile={(file) => selectFile(slot, file)} onRotate={(rotate) => updatePhoto(slot, { rotate })} />
-                  )}
+          <fieldset className="upload-form" disabled={locked}>
+            <div className="upload-main">
+              <section className="upload-panel" aria-labelledby="upload-mode-title">
+                <h2 id="upload-mode-title">Analysis mode</h2>
+                <div className="upload-mode-picker" role="group" aria-label="Photos to analyze">
+                  <button type="button" aria-pressed={!paired} onClick={() => { setPaired(false); clearError() }}>
+                    <Image size={22} aria-hidden="true" />
+                    <span><strong>Single side</strong><small>One card photo</small></span>
+                  </button>
+                  <button type="button" aria-pressed={paired} onClick={() => { setPaired(true); clearError() }}>
+                    <Images size={22} aria-hidden="true" />
+                    <span><strong>Front &amp; back</strong><small>Both sides of the card</small></span>
+                  </button>
                 </div>
+              </section>
+              <section className="upload-panel" aria-labelledby="upload-photos-title">
+                <div className="upload-photo-heading">
+                  <h2 id="upload-photos-title">Card photos</h2>
+                  <span>{paired ? Number(!!photos.front.file) + Number(!!photos.back.file) : Number(!!photos.single.file)} / {paired ? 2 : 1} selected</span>
+                </div>
+                {!paired && <div className="upload-side">
+                  <span>Card side</span>
+                  <div className="upload-side-picker" role="group" aria-label="Card side">
+                    {(['front', 'back'] as const).map(value => <button key={value} type="button" aria-pressed={side === value}
+                      onClick={() => { setSide(value); clearError() }}>{value === 'front' ? 'Front' : 'Back'}</button>)}
+                  </div>
+                </div>}
+                <div hidden={paired}>
+                  <PhotoInput title="Card photo" photo={photos.single} disabled={locked}
+                    onFile={(file) => selectFile('single', file)} onRotate={(rotate) => updatePhoto('single', { rotate })} />
+                </div>
+                <div hidden={!paired}>
+                  <div className="upload-paired">
+                    {(['front', 'back'] as const).map(slot =>
+                      <PhotoInput key={slot} title={slot === 'front' ? 'Front photo' : 'Back photo'} photo={photos[slot]} disabled={locked}
+                        onFile={(file) => selectFile(slot, file)} onRotate={(rotate) => updatePhoto(slot, { rotate })} />)}
+                  </div>
+                </div>
+                <p className="upload-format-note">JPG / JPEG, PNG, TIF / TIFF, HEIC / HEIF · Up to 15 MiB and 24 MP per photo.</p>
+                {error && <p role="alert" className="error upload-error">{error}</p>}
+              </section>
+            </div>
+            <section className="upload-panel upload-options" aria-labelledby="upload-options-title">
+              <h2 id="upload-options-title">Analysis options</h2>
+              <div className="upload-always"><ScanLine size={21} aria-hidden="true" /><div><strong>Centering</strong><small>Always enabled</small></div></div>
+              <label className="upload-option">
+                <span><strong>Corner whitening</strong><small>Detect white marks on corners.</small></span>
+                <input type="checkbox" checked={options.whitening}
+                  onChange={event => updateOptions({ whitening: event.target.checked })} />
+              </label>
+              <label className="upload-option">
+                <span><strong>Edge whitening</strong><small>Detect imperfections along edges.</small></span>
+                <input type="checkbox" checked={options.edge_whitening}
+                  onChange={event => updateOptions({ edge_whitening: event.target.checked })} />
+              </label>
+              <label className="upload-option">
+                <span><strong>AI corner wear</strong><small>{aiAvailable ? 'Classify corner wear using the AI model.' : 'AI model is unavailable.'}</small></span>
+                <input type="checkbox" checked={aiAvailable && options.corner_wear} disabled={!aiAvailable}
+                  onChange={event => updateOptions({ corner_wear: event.target.checked })} />
+              </label>
+              <div className="upload-tip"><Info size={19} aria-hidden="true" /><p>Use a dark, plain background and even lighting for more reliable whitening detection.</p></div>
+              <div className="upload-submit">
+                <button className="primary-button upload-submit-button" type="submit" disabled={!ready || !canAnalyze || locked}>
+                  {busy ? <LoaderCircle className="upload-spinner" size={19} aria-hidden="true" /> : <ScanLine size={19} aria-hidden="true" />}
+                  <span>{busy ? 'Analyzing…' : paired ? 'Analyze both sides' : 'Analyze card'}</span>
+                  {!busy && <ArrowRight size={18} aria-hidden="true" />}
+                </button>
+                {!ready && !busy ? <p className="footnote">Connect to the backend before analyzing.</p>
+                  : !canAnalyze && !busy ? <p className="footnote">{paired ? 'Select front and back photos to continue.' : 'Select a card photo to continue.'}</p> : null}
+                {busy && <div className="upload-running" role="status">
+                  <div className="upload-progress-track" aria-hidden="true"><span /></div>
+                  <p>{paired ? 'Analyzing both sides…' : 'Analyzing card…'} Results will open automatically.</p>
+                </div>}
               </div>
-            </div>
-            <div className="form-controls">
-              {!paired && <label className="field">
-                <span>Card side</span>
-                <select value={side} onChange={(event) => {
-                  setSide(event.target.value === 'front' ? 'front' : 'back')
-                  clearError()
-                }}>
-                  <option value="front">Front</option>
-                  <option value="back">Back</option>
-                </select>
-              </label>}
-              <label className="check-option"><input type="checkbox" checked={options.whitening}
-                onChange={(event) => updateOptions({ whitening: event.target.checked })} /> Corner whitening</label>
-              <label className="check-option"><input type="checkbox" checked={options.edge_whitening}
-                onChange={(event) => updateOptions({ edge_whitening: event.target.checked })} /> Edge whitening</label>
-              <label className="check-option"><input type="checkbox" checked={aiAvailable && options.corner_wear}
-                disabled={!aiAvailable}
-                onChange={(event) => updateOptions({ corner_wear: event.target.checked })} /> AI corner wear</label>
-              {!aiAvailable && <span className="footnote">AI is not currently available.</span>}
-              <button className="primary-button" type="submit" disabled={!ready || !canAnalyze || busy}>
-                {busy ? 'Analyzing…' : paired ? 'Analyze both sides' : 'Analyze card'}
-              </button>
-            </div>
+            </section>
           </fieldset>
         </form>
-        {busy && <p role="status" className="analysis-progress"><span className="spinner" aria-hidden="true" /> {paired ? 'Analyzing both sides…' : 'Analyzing card…'}</p>}
-        {!ready && !busy && <p className="footnote">Connect to the backend before analyzing.</p>}
-        {error && <p role="alert" className="error">{error}</p>}
       </section>
       <div hidden={page !== 'history'}>
       <SessionHistory ready={ready} disabled={locked} history={history}
