@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { artifactUrl, correctGeometry, correctCentering, resetAnalysis, type AnalysisResponse, type AnalysisTarget, type ConditionReport } from './api'
 import BorderEditor from './BorderEditor'
 import { Check, Undo2, RotateCcw, ExternalLink, ScanLine, CircleCheck, CircleAlert } from 'lucide-react'
 import './inspection.css'
 import GradeEstimates from './GradeEstimates'
+import GradesPanel from './GradesPanel'
 import DamageInspector from './DamageInspector'
 import DamageMaskEditor from './DamageMaskEditor'
 import { inspectRegion } from './damageInspection'
@@ -74,9 +75,10 @@ function ConditionTable({ title, section, names, ai = false, edges = false, onIn
   )
 }
 
-export default function AnalysisResults({ result, paired = false, ready, onResult, onBusyChange }: {
+export default function AnalysisResults({ result, paired = false, ready, onResult, onBusyChange, combinedCentering }: {
   result: AnalysisResponse
   paired?: boolean
+  combinedCentering?: ReactNode
   ready: boolean
   onResult: (result: AnalysisResponse) => void
   onBusyChange: (busy: boolean) => void
@@ -206,6 +208,7 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
           <a className="result-link" href={artifactUrl(target, 'outline.png', revision)} target="_blank" rel="noreferrer">View saved original outline <ExternalLink size={14} aria-hidden="true" /></a>
         </div>
         <div className="result-details inspection-card inspection-summary">
+          <GradesPanel side={report.card_side} dirty={dirty} />
           <section className="result-section">
             <h3>Centering</h3>
             <p className="footnote">{dirty ? 'Live preview · Unsaved' : <><Status value={report.centering.status} />{report.centering.provisional && ' · Requires review'}</>}</p>
@@ -216,6 +219,7 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
           </section>
           <GradeEstimates side={report.card_side} horizontal={horizontal} vertical={vertical}
             dirty={dirty} provisional={dirty || report.geometry_status !== 'supported' || Boolean(report.centering.provisional)} />
+          {combinedCentering}
           {outerChanged && <p className="review-note">Condition results below are from the saved analysis; apply changes to update them.</p>}
           <ConditionTable title="Corner whitening" section={report.whitening} names={CORNER_NAMES} onInspect={inspect} />
           <ConditionTable title="Edge whitening" section={report.edge_whitening} names={EDGE_NAMES} onInspect={inspect} edges />

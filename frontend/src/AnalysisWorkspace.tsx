@@ -5,8 +5,7 @@ import AnalysisResults from './AnalysisResults'
 import PairedAnalysisResults from './PairedAnalysisResults'
 import Sidebar, { type Page } from './Sidebar'
 import SessionHistory, { useHistoryData, downloadReport } from './SessionHistory'
-import GradesPanel from './GradesPanel'
-import type { ReactNode } from 'react'
+import { GradesProvider } from './GradesPanel'
 import { Image, Images, ScanLine, ArrowRight, LoaderCircle, Info } from 'lucide-react'
 import PhotoInput, { type Photo } from './PhotoInput'
 import './upload.css'
@@ -21,30 +20,6 @@ interface Props {
 
 type PhotoSlot = CardSide | 'single'
 const EMPTY_PHOTO: Photo = { file: null, rotate: false }
-
-// Keep inspection mounted when switching views so unsaved border guides
-// are preserved. Grades are calculated only from the saved server report.
-function ResultTabs({ result, ready, busy, revision, children }: {
-  result: AnalysisResponse | PairedAnalysisResponse
-  ready: boolean
-  busy: boolean
-  revision: number
-  children: ReactNode
-}) {
-  const [view, setView] = useState<'inspection' | 'grades'>('inspection')
-  const paired = !('report' in result)
-  const singleSide = 'report' in result ? result.report.card_side : 'front'
-  return <>
-    <div className="result-view-tabs preview-tabs" role="group" aria-label="Analysis result view">
-      <button type="button" aria-pressed={view === 'inspection'} disabled={busy} onClick={() => setView('inspection')}>Inspection</button>
-      <button type="button" aria-pressed={view === 'grades'} disabled={busy} onClick={() => setView('grades')}>Grades</button>
-    </div>
-    <div hidden={view !== 'inspection'}>{children}</div>
-    {view === 'grades' && (ready && !busy
-      ? <GradesPanel key={`${result.analysis_id}:${revision}`} analysisId={result.analysis_id} paired={paired} singleSide={singleSide} />
-      : <section className="panel"><p role="status">Grades are unavailable while the analysis is updating or the backend is offline.</p></section>)}
-  </>
-}
 
 export default function AnalysisWorkspace({ ready, aiAvailable, checking, connectionError, refresh }: Props) {
   const [paired, setPaired] = useState(false)
@@ -282,13 +257,14 @@ export default function AnalysisWorkspace({ ready, aiAvailable, checking, connec
       {sessionBusy && <p role="status" className="footnote">Updating saved analyses…</p>}
       {sessionError && <p role="alert" className="error">{sessionError}</p>}
       <div hidden={page !== 'analysis'}>
-      {result && <ResultTabs key={`${result.analysis_id}:${resultEpoch}`} result={result}
-        ready={ready && !sessionBusy} busy={correctionBusy || sessionBusy || busy} revision={historyVersion}>
+      {result && <GradesProvider key={`${result.analysis_id}:${resultEpoch}`} analysisId={result.analysis_id}
+        paired={!('report' in result)} singleSide={'report' in result ? result.report.card_side : 'front'}
+        ready={ready && page === 'analysis' && !sessionBusy} busy={correctionBusy || sessionBusy || busy} revision={historyVersion}>
         {'report' in result
           ? <AnalysisResults result={result} ready={ready && !sessionBusy} onResult={updateResult} onBusyChange={setCorrectionBusy} />
           : <PairedAnalysisResults result={result} ready={ready && !sessionBusy} busy={correctionBusy}
             onResult={updateResult} onBusyChange={setCorrectionBusy} />}
-      </ResultTabs>}
+      </GradesProvider>}
       </div>
       </main>
     </div>
