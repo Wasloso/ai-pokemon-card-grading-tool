@@ -1,9 +1,9 @@
+import { artifactUrl } from './api'
 import { useEffect, useId, useRef, useState, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { LENS_SIZE, lensSample, lensPosition } from './magnifierMath'
 import type { AnalysisReport, AnalysisTarget } from './api'
-import { artifactUrl } from './api'
-import { availableView, inspectRegion, inspectionUrl, REGION_LABELS, type DamageRegion, type DamageView } from './damageInspection'
+import { availableView, inspectRegion, inspectionUrl, REGION_LABELS, type DamageLocation, type DamageRegion, type DamageView } from './damageInspection'
 
 const VIEWS: { id: DamageView; label: string }[] = [
   { id: 'original', label: 'Original crop' },
@@ -95,11 +95,12 @@ function CropImage({ url, alt }: { url: string; alt: string }) {
   </>
 }
 
-export default function DamageInspector({ target, report, revision, selected, onSelect, outerChanged, busy, onEdit, editDisabled }: {
+export default function DamageInspector({ target, report, revision, selected, location, onSelect, outerChanged, busy, onEdit, editDisabled }: {
   target: AnalysisTarget
   report: AnalysisReport
   revision: number
   selected: DamageRegion
+  location?: DamageLocation | null
   onSelect: (region: DamageRegion) => void
   outerChanged: boolean
   busy: boolean
@@ -107,6 +108,7 @@ export default function DamageInspector({ target, report, revision, selected, on
   editDisabled: boolean
 }) {
   const [preferred, setPreferred] = useState<DamageView>('original')
+  useEffect(() => { if (location) setPreferred('preview') }, [location])
   const titleId = useId()
   const inspection = inspectRegion(report, selected)
   const view = availableView(inspection, preferred)

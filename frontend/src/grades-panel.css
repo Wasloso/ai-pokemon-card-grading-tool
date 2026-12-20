@@ -66,3 +66,7 @@
 @keyframes grade-factor-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
 @media (prefers-reduced-motion: reduce) { .grade-factor { animation: none; } .factor-track > span, .factor-track > i { transition: none; } }
 .criterion-picker-label { font-size: .73rem; margin: 0 0 7px; color: var(--text-muted); }
+
+.factor-locations { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.factor-locations button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-size: .73rem; text-align: left; }
+.factor-locations button svg { flex: 0 0 auto; }

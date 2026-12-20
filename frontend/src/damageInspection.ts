@@ -1,8 +1,13 @@
-import { artifactUrl, type AnalysisReport, type AnalysisTarget, type Measurement } from './api.ts'
+import { CARD_WIDTH, CARD_HEIGHT } from './borderMath.ts'
+import { artifactUrl, type AnalysisReport, type CardSide, type AnalysisTarget, type Measurement } from './api.ts'
 
 export const CORNER_NAMES = ['top_left', 'top_right', 'bottom_left', 'bottom_right'] as const
 export const EDGE_NAMES = ['top', 'right', 'bottom', 'left'] as const
 export type DamageRegion = typeof CORNER_NAMES[number] | typeof EDGE_NAMES[number]
+export interface DamageLocation {
+  side: CardSide
+  region: DamageRegion
+}
 export type DamageView = 'original' | 'preview' | 'mask'
 
 export const REGION_LABELS: Record<DamageRegion, string> = {
@@ -58,4 +63,23 @@ export function availableView(inspection: RegionInspection, preferred: DamageVie
 export function inspectionUrl(target: AnalysisTarget, inspection: RegionInspection, view: DamageView, revision: number): string | null {
   const path = inspection.paths[view]
   return path ? artifactUrl(target, path, revision) : null
+}
+
+// Draw an approximate region on the saved rectified preview, not a pixel mask.
+// Corners and edge strips stay separate and never follow unsaved guide edits.
+export function damageRegionBounds(region: DamageRegion, padding: number) {
+  const w = CARD_WIDTH, h = CARD_HEIGHT, corner = 108, band = 36
+  const p = padding
+  const bounds: Record<DamageRegion, [number, number, number, number]> = {
+    top_left: [p, p, corner, corner],
+    top_right: [p + w - corner, p, corner, corner],
+    bottom_left: [p, p + h - corner, corner, corner],
+    bottom_right: [p + w - corner, p + h - corner, corner, corner],
+    top: [p + corner, p, w - 2 * corner, band],
+    bottom: [p + corner, p + h - band, w - 2 * corner, band],
+    left: [p, p + corner, band, h - 2 * corner],
+    right: [p + w - band, p + corner, band, h - 2 * corner],
+  }
+  const [x, y, width, height] = bounds[region]
+  return { x, y, width, height }
 }

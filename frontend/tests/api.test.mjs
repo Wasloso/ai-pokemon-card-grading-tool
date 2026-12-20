@@ -727,7 +727,7 @@ test('rejects invalid ID and grading HTTP errors', async () => {
     Response.json({}, { status: 404 })), /HTTP 404/)
 })
 
-import { blockerComparison, defaultTrial, selectTrial, blockerTitle } from '../src/gradeExplanationUtils.ts'
+import { blockerComparison, defaultTrial, selectTrial, blockerTitle, blockerRegions } from '../src/gradeExplanationUtils.ts'
 
 const rule = (grade, failures = [], missing = []) => ({ grade, failures, missing, eligible: !failures.length && !missing.length })
 const severityBlocker = { side: 'back', criterion: 'corners', code: 'severity_limit', region: 'top_left', observed: 4, allowed: 3 }
@@ -773,5 +773,35 @@ test('optional rule evaluations are validated without requiring newer backend fi
   ]) {
     entry.rule_evaluations = invalid
     assert.throws(() => parseGradeResponse(data, gradingId), /Unexpected grade/)
+  }
+})
+
+
+test('grade localization exposes only explicitly reported regions for the matching criterion', () => {
+  assert.deepEqual(blockerRegions(severityBlocker), ['top_left'])
+  assert.deepEqual(blockerRegions({ ...severityBlocker, criterion: 'edges' }), [])
+  assert.deepEqual(blockerRegions({ ...severityBlocker, code: 'measurement_unavailable' }), [])
+  assert.deepEqual(blockerRegions({ ...severityBlocker, code: 'centering_limit' }), [])
+  assert.deepEqual(blockerRegions({ ...severityBlocker, code: 'affected_region_limit', regions: ['top_left', 'top_left', 'bottom_right', 'left', 'unknown'] }), ['top_left', 'bottom_right'])
+  assert.deepEqual(blockerRegions({ side: 'back', criterion: 'edges', code: 'affected_region_limit', regions: ['right', 'top', 'top_right'] }), ['right', 'top'])
+  assert.deepEqual(blockerRegions({ side: 'back', criterion: 'edges', code: 'affected_region_limit' }), [])
+})
+
+import { damageRegionBounds } from '../src/damageInspection.ts'
+test('damage highlights are inside the saved preview and distinguish corners from edges', () => {
+  for (const p of [0, 24, 80]) {
+    const tr = damageRegionBounds('top_right', p)
+    const bl = damageRegionBounds('bottom_left', p)
+    assert.equal(tr.x + tr.width, p + 630)
+    assert.equal(tr.y, p)
+    assert.equal(bl.x, p)
+    assert.equal(bl.y + bl.height, p + 880)
+    for (const name of ['top_left', 'top_right', 'bottom_left', 'bottom_right', 'top', 'right', 'bottom', 'left']) {
+      const { x, y, width, height } = damageRegionBounds(name, p)
+      assert.ok(x >= p && y >= p && x + width <= p + 630 && y + height <= p + 880)
+    }
+    const right = damageRegionBounds('right', p)
+    assert.equal(right.x + right.width, p + 630)
+    assert.ok(right.height > tr.height && right.width < tr.width)
   }
 })

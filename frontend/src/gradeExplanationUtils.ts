@@ -1,3 +1,4 @@
+import { CORNER_NAMES, EDGE_NAMES, type DamageRegion } from './damageInspection.ts'
 import type { CriterionEstimate, GradeBlocker, RuleEvaluation } from './gradeApi.ts'
 
 export const LABELS = { centering: 'Centering', corners: 'Corners', edges: 'Edges', front: 'Front', back: 'Back', card: 'Both sides' } as const
@@ -61,4 +62,11 @@ export function blockerTitle(b: GradeBlocker): string {
     case 'missing_card_side': return 'Photo not analyzed'
     default: return humanize(b.code)
   }
+}
+
+// Only localize regions explicitly identified by the saved grade evaluation.
+export function blockerRegions(b: GradeBlocker): DamageRegion[] {
+  const valid: readonly DamageRegion[] = b.criterion === 'corners' ? CORNER_NAMES : b.criterion === 'edges' ? EDGE_NAMES : []
+  const candidates = b.code === 'severity_limit' ? [b.region] : b.code === 'affected_region_limit' ? b.regions ?? [] : []
+  return [...new Set(candidates.filter((r): r is DamageRegion => valid.some(name => name === r)))]
 }

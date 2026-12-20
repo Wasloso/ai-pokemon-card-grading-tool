@@ -4,7 +4,7 @@ import './grades-panel.css'
 import type { CardSide } from './api'
 import { GRADERS, getGrades, type GradeResponse } from './gradeApi'
 import { LABELS, gradeLabel, humanize } from './gradeExplanationUtils'
-import GradeExplanation from './GradeExplanation'
+import GradeExplanation, { type LocateDamage } from './GradeExplanation'
 
 type Scope = CardSide | 'card'
 
@@ -64,7 +64,7 @@ export function GradesProvider({ analysisId, paired, singleSide, ready, busy, re
   }}>{children}</GradeContext.Provider>
 }
 
-export default function GradesPanel({ side, dirty }: { side: CardSide; dirty: boolean }) {
+export default function GradesPanel({ side, dirty, onLocate }: { side: CardSide; dirty: boolean; onLocate?: LocateDamage }) {
   const state = useContext(GradeContext)
   const titleId = useId()
   if (!state) return null
@@ -99,7 +99,7 @@ export default function GradesPanel({ side, dirty }: { side: CardSide; dirty: bo
               <ChevronDown size={16} aria-hidden="true" className="grade-chevron" />
             </summary>
             <div className="inline-grade-details">
-              <GradeExplanation estimate={estimate} />
+              <GradeExplanation estimate={estimate} onLocate={onLocate} />
             </div>
           </details>
         })}

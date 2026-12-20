@@ -24,7 +24,7 @@
 .inner-tool-icon { color: var(--guide-inner); }
 .card-canvas { background: var(--image-background); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; padding: 14px; }
 .card-canvas .editor-viewport { margin: 0 auto; }
-.card-canvas .editor-viewport.editor-zoomed { max-height: min(60vh, 700px); }
+.card-canvas .editor-viewport.editor-zoomed { max-height: min(82vh, 950px); }
 .card-guide-hint { margin: 10px 0 0; font-size: .78rem; }
 .card-loading { display: flex; align-items: center; gap: 8px; }
 .inspection-card .result-link { display: inline-flex; align-items: center; gap: 5px; }
@@ -46,3 +46,11 @@
 
 .inspection-spinner { animation: spin .8s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .inspection-spinner { animation: none; } }
+
+.damage-location-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; padding: 9px 10px; background: var(--surface-inset); border: 1px solid var(--warning); border-radius: var(--radius-sm); color: var(--warning); font-size: .82rem; }
+.damage-location-bar > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.damage-location-bar button { padding: 5px 8px; font-size: .76rem; }
+.damage-region-highlight { fill: #ffb45426; stroke: #ffb454; stroke-width: 3; vector-effect: non-scaling-stroke; stroke-dasharray: 8 4; pointer-events: none; animation: region-reveal var(--duration-normal) var(--ease-ui) both; }
+@keyframes region-reveal { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .damage-region-highlight { animation: none; } }
+.result-image-column:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

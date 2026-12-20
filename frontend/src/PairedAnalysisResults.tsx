@@ -3,6 +3,7 @@ import { Images } from 'lucide-react'
 import './inspection.css'
 import AnalysisResults from './AnalysisResults'
 import type { AnalysisResponse, CardSide, PairedAnalysisResponse } from './api'
+import type { DamageLocation, DamageRegion } from './damageInspection'
 import { estimatePairedCenteringGrades, worstCentering } from './gradingStandards'
 
 const SIDE_LABELS = { front: 'Front', back: 'Back' } as const
@@ -16,6 +17,12 @@ export default function PairedAnalysisResults({ result, ready, busy, onResult, o
   onBusyChange: (busy: boolean) => void
 }) {
   const [selectedSide, setSelectedSide] = useState<CardSide>('front')
+  const [location, setLocation] = useState<DamageLocation | null>(null)
+  function locate(side: CardSide, region: DamageRegion) {
+    if (busy) return
+    setSelectedSide(side)
+    setLocation({ side, region })
+  }
   const front = worstCentering(result.front.centering.horizontal, result.front.centering.vertical)
   const back = worstCentering(result.back.centering.horizontal, result.back.centering.vertical)
   const ratios = { front, back }
@@ -61,7 +68,7 @@ export default function PairedAnalysisResults({ result, ready, busy, onResult, o
     </section>
     {SIDES.map((side) => <div key={side} hidden={selectedSide !== side}>
       <AnalysisResults paired result={{ analysis_id: result.analysis_id, report: result[side] }}
-        ready={ready} combinedCentering={combinedCentering} onResult={onResult} onBusyChange={onBusyChange} />
+        ready={ready} locateRequest={location} onLocate={locate} combinedCentering={combinedCentering} onResult={onResult} onBusyChange={onBusyChange} />
     </div>)}
   </>
 }

@@ -5,6 +5,8 @@ import { moveCorner, moveDraftLine, moveOuterEdge, previewSize,
 import { Scan, RectangleHorizontal, Maximize, LoaderCircle } from 'lucide-react'
 import { EDITOR_ZOOMS, zoomScrollOffset, type EditorZoom } from './editorZoom'
 
+import { damageRegionBounds, type DamageLocation } from './damageInspection'
+
 type Guide = 'corner' | 'edge' | 'inner'
 interface Props {
   target: AnalysisTarget
@@ -15,11 +17,12 @@ interface Props {
   busy: boolean
   disabled: boolean
   estimated: boolean
+  highlight: DamageLocation | null
   onCorners: (corners: Corners) => void
   onLines: (lines: Lines) => void
 }
 
-export default function BorderEditor({ target, padding: p, revision, corners, lines, busy, disabled, estimated, onCorners, onLines }: Props) {
+export default function BorderEditor({ target, padding: p, revision, corners, lines, busy, disabled, estimated, highlight, onCorners, onLines }: Props) {
   const { width, height } = previewSize(p)
   const [imageState, setImageState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [zoom, setZoom] = useState<EditorZoom>(1)
@@ -51,6 +54,16 @@ export default function BorderEditor({ target, padding: p, revision, corners, li
     area.scrollTop = zoom === 1 ? 0 : zoomScrollOffset(previous.top, previous.height,
       previous.viewportHeight, image.offsetHeight, area.clientHeight)
   }, [zoom])
+
+  useLayoutEffect(() => {
+    if (!highlight) return
+    anchor.current = null
+    setZoom(1)
+    if (viewport.current) {
+      viewport.current.scrollLeft = 0
+      viewport.current.scrollTop = 0
+    }
+  }, [highlight])
 
   function startPan(event: PointerEvent<SVGSVGElement>) {
     const area = viewport.current
@@ -131,7 +144,7 @@ export default function BorderEditor({ target, padding: p, revision, corners, li
     [l, t, l, b], [r, t, r, b], [l, t, r, t], [l, b, r, b],
   ]
   const points = corners.map((point) => point.join(',')).join(' ')
-  const fitCap = `max(240px, min(520px, ${Math.round(100 * width / height * .44)}vh))`
+  const fitCap = `max(340px, min(740px, ${Math.round(100 * width / height * .82)}vh))`
   const scaledCap = `calc(${zoom} * ${fitCap})`
 
   return (
@@ -182,6 +195,7 @@ export default function BorderEditor({ target, padding: p, revision, corners, li
               {showOuter && corners.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={9 / zoom}
                 className="outer-handle" tabIndex={locked ? -1 : 0} role="button" aria-label={`${['Top left', 'Top right', 'Bottom right', 'Bottom left'][i]} corner. Adjust with arrow keys.`}
                 onPointerDown={(event) => start(event, 'corner', i)} onKeyDown={(event) => keyMove(event, 'corner', i)} />)}
+              {highlight && <rect {...damageRegionBounds(highlight.region, p)} rx={6} className="damage-region-highlight" pointerEvents="none" />}
             </>}
           </svg>
         </div>

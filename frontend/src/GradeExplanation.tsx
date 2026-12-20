@@ -1,11 +1,17 @@
 import { useId, useState } from 'react'
-import { CircleCheck, CircleAlert, ScanLine, RectangleHorizontal, SquareDashed } from 'lucide-react'
+import { CircleCheck, CircleAlert, ScanLine, RectangleHorizontal, SquareDashed, MapPin } from 'lucide-react'
 import { CRITERIA, type Criterion, type GradeBlocker, type GradeEstimate } from './gradeApi'
-import { blockerComparison, blockerTitle, gradeLabel, humanize, LABELS, selectTrial } from './gradeExplanationUtils'
+import { blockerComparison, blockerRegions, blockerTitle, gradeLabel, humanize, LABELS, selectTrial } from './gradeExplanationUtils'
+
+import type { CardSide } from './api'
+import { REGION_LABELS, type DamageRegion } from './damageInspection'
+
+export type LocateDamage = (side: CardSide, region: DamageRegion) => void
 
 const ICONS = { centering: ScanLine, corners: SquareDashed, edges: RectangleHorizontal }
 
-function BlockerCard({ blocker: b }: { blocker: GradeBlocker }) {
+function BlockerCard({ blocker: b, onLocate }: { blocker: GradeBlocker; onLocate?: LocateDamage }) {
+  const regions = blockerRegions(b)
   const comparison = blockerComparison(b)
   const missing = b.code === 'measurement_unavailable' || b.code === 'missing_card_side'
   return <li className="grade-factor" data-missing={missing}>
@@ -21,25 +27,30 @@ function BlockerCard({ blocker: b }: { blocker: GradeBlocker }) {
       </div>
       <p className="factor-scale">{comparison.domain}<span>│ Limit</span></p>
     </> : !missing && (b.observed !== undefined || b.allowed !== undefined) && <p className="footnote">Observed: {b.observed ?? '—'} · Allowed: {b.allowed ?? '—'}</p>}
-    {!!b.regions?.length && <div className="factor-regions">{b.regions.map((r, i) => <span key={i}>{humanize(r)}</span>)}</div>}
+    {onLocate && regions.length > 0 && <div className="factor-locations">
+      {regions.map(region => <button key={region} type="button" aria-label={`Locate ${REGION_LABELS[region]} on ${LABELS[b.side]}`} onClick={() => onLocate(b.side, region)}>
+        <MapPin size={14} aria-hidden="true" /> Locate {REGION_LABELS[region]}
+      </button>)}
+    </div>}
+    {(!onLocate || !regions.length) && !!b.regions?.length && <div className="factor-regions">{b.regions.map((r, i) => <span key={i}>{humanize(r)}</span>)}</div>}
     {!!b.reasons?.length && <ul className="factor-reasons">{b.reasons.map((r, i) => <li key={i}>{humanize(r)}</li>)}</ul>}
   </li>
 }
 
-function Factors({ blockers }: { blockers: GradeBlocker[] }) {
+function Factors({ blockers, onLocate }: { blockers: GradeBlocker[]; onLocate?: LocateDamage }) {
   return <div className="factor-groups">
     {([...CRITERIA, undefined] as const).map(criterion => {
       const group = blockers.filter(b => b.criterion === criterion)
       if (!group.length) return null
       return <section key={criterion ?? 'other'} className="factor-group">
         <h5>{criterion ? LABELS[criterion] : 'Other limitations'} <span>{group.length}</span></h5>
-        <ul className="factor-list">{group.map((b, i) => <BlockerCard key={i} blocker={b} />)}</ul>
+        <ul className="factor-list">{group.map((b, i) => <BlockerCard key={i} blocker={b} onLocate={onLocate} />)}</ul>
       </section>
     })}
   </div>
 }
 
-export default function GradeExplanation({ estimate }: { estimate: GradeEstimate }) {
+export default function GradeExplanation({ estimate, onLocate }: { estimate: GradeEstimate; onLocate?: LocateDamage }) {
   const targetId = useId()
   const [target, setTarget] = useState<number | null>(null)
   const [filter, setFilter] = useState<Criterion | null>(null)
@@ -75,14 +86,14 @@ export default function GradeExplanation({ estimate }: { estimate: GradeEstimate
         <small>{trial ? `Target ${trial.grade} · ${blockers.length} listed limitation${blockers.length === 1 ? '' : 's'}` : 'Saved estimate · Threshold breakdown unavailable'}</small></div>
     </div>
     {filter && <div className="factor-filter"><span>{LABELS[filter]} factors</span><button type="button" onClick={() => setFilter(null)}>Show all</button></div>}
-    {filtered.length ? <Factors blockers={filtered} /> : <p className="footnote">{filter ? 'No listed limitations for this criterion at the selected target.' : passes ? 'All available modeled criteria satisfy this threshold.' : 'No detailed limitations were reported.'}</p>}
+    {filtered.length ? <Factors blockers={filtered} onLocate={onLocate} /> : <p className="footnote">{filter ? 'No listed limitations for this criterion at the selected target.' : passes ? 'All available modeled criteria satisfy this threshold.' : 'No detailed limitations were reported.'}</p>}
     {estimate.criteria && <details className="grade-standard-info independent-criteria">
       <summary>Individual criterion details</summary>
       <p className="footnote">Calculated independently of the combined estimate.</p>
       {CRITERIA.map(c => {
         const item = estimate.criteria![c]
         return <section key={c}><h4>{LABELS[c]} — {gradeLabel(item)}</h4>
-          {item.blockers.length ? <Factors blockers={item.blockers} /> : <p className="footnote">{item.status === 'estimated' ? 'No listed limitations for the criterion estimate.' : 'No detailed limitations were reported.'}</p>}
+          {item.blockers.length ? <Factors blockers={item.blockers} onLocate={onLocate} /> : <p className="footnote">{item.status === 'estimated' ? 'No listed limitations for the criterion estimate.' : 'No detailed limitations were reported.'}</p>}
         </section>
       })}
     </details>}
