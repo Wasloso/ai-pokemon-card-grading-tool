@@ -1,0 +1,196 @@
+from copy import deepcopy
+import csv
+from dataclasses import asdict
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from card_grader.calibration_dataset import MANIFEST_COLUMNS, prepare_dataset
+from card_grader.grading_engine import REGIONS
+from card_grader.grading_standards import DEFAULT_GRADING_STANDARDS
+
+
+def face(side, tag="one"):
+    severity = dict(method="candidate_severity_v1",
+                    config=asdict(DEFAULT_GRADING_STANDARDS.severity_config))
+    data = dict(card_side=side, geometry_status="supported", geometry_source="automatic",
+                source_tag=tag, capture_quality={"issues": []},
+                centering=dict(status="measured", provisional=False,
+                               horizontal=[50, 50], vertical=[50, 50]),
+                damage_severity=severity)
+    for kind, names in REGIONS.items():
+        severity[kind] = dict(status="measured", regions={
+            name: dict(status="measured", observed_level=0, micro_sampling_supported=True)
+            for name in names})
+        data["whitening" if kind == "corners" else "edge_whitening"] = dict(
+            method="test_detector", regions={
+                name: dict(status="measured", candidate_pixels=0,
+                           damage_metrics=dict(method="projected_native_pixels_v1",
+                                               status="measured", analysis_area_mm2=20,
+                                               evaluated_area_mm2=20, coverage=1,
+                                               damage_area_mm2=0, damage_ratio=0,
+                                               largest_component_mm2=0,
+                                               damaged_length_mm=0 if kind == "edges" else None,
+                                               max_damage_depth_mm=0, component_count=0,
+                                               components=[]))
+                for name in names})
+    return data
+
+
+class TestCalibrationDataset(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.manifest = self.root / "manifest.csv"
+        self.output = self.root / "output"
+
+    def write(self, name, data):
+        (self.root / name).write_text(json.dumps(data), encoding="utf-8")
+        return name
+
+    def row(self, **kwargs):
+        return dict(sample_id="sample-1", card_id="card-1", grader="PSA",
+                    actual_grade="9", grade_reference="synthetic-test-label",
+                    report_path="pair.json", capture_source="slab") | kwargs
+
+    def run_rows(self, *rows, output=None):
+        with self.manifest.open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=MANIFEST_COLUMNS)
+            writer.writeheader()
+            writer.writerows(rows)
+        return prepare_dataset(self.manifest, output or self.output)
+
+    def read(self, name, output=None):
+        with ((output or self.output) / name).open(encoding="utf-8", newline="") as stream:
+            return list(csv.DictReader(stream))
+
+    def pair(self, name="pair.json", tag="one"):
+        return self.write(name, {"front": face("front", tag), "back": face("back", tag)})
+
+    def test_paired_export_and_exact_label_preserved(self):
+        self.pair()
+        summary = self.run_rows(self.row(actual_grade="8.5"))
+        card, = self.read("cards.csv")
+        self.assertEqual(float(card["actual_grade"]), 8.5)
+        self.assertEqual(card["actual_grade_in_project_scale"], "False")
+        self.assertEqual(card["baseline_grade"], "10")
+        self.assertEqual(float(card["baseline_minus_actual"]), 1.5)
+        self.assertEqual(card["measurements_complete"], "True")
+        self.assertEqual(summary["region_rows"], 16)
+        self.assertFalse(summary["calibrated"])
+        self.assertEqual(len(self.read("faces.csv")), 2)
+
+    def test_single_side_missing_metrics_and_zero_are_distinct(self):
+        back = face("back")
+        back["whitening"]["regions"].pop("top_left")
+        self.write("back.json", {"analysis_id": "id", "report": back})
+        self.run_rows(self.row(report_path="back.json"))
+        card, = self.read("cards.csv")
+        self.assertEqual(card["baseline_status"], "incomplete")
+        self.assertEqual(card["baseline_grade"], "")
+        self.assertEqual(card["measurements_complete"], "False")
+        regions = {r["region"]: r for r in self.read("regions.csv")}
+        self.assertEqual(regions["top_left"]["damage_area_mm2"], "")
+        self.assertEqual(regions["top_right"]["damage_area_mm2"], "0")
+        self.assertEqual(regions["top_left"]["metrics_complete"], "False")
+
+    def test_two_separate_reports_manual_snapshot_preserved(self):
+        front, back = face("front"), face("back")
+        entry = back["whitening"]["regions"]["top_left"]
+        old = deepcopy(entry)
+        old["candidate_pixels"] = 20
+        old["damage_metrics"].update(damage_area_mm2=.2, damage_ratio=.01,
+                                     largest_component_mm2=.2, component_count=1)
+        entry.update(measurement_source="manual", automatic_measurement=old)
+        self.write("front.json", front)
+        self.write("back.json", {"report": back})
+        summary = self.run_rows(self.row(report_path="back.json", second_report_path="front.json"))
+        card, = self.read("cards.csv")
+        self.assertEqual(card["edited_measurements"], "True")
+        rows = [r for r in self.read("regions.csv") if r["side"] == "back"
+                and r["region"] == "top_left"]
+        self.assertEqual([r["measurement_variant"] for r in rows], ["effective", "automatic_snapshot"])
+        self.assertEqual([float(r["damage_area_mm2"]) for r in rows], [0, .2])
+        self.assertEqual(rows[1]["observed_level"], "")
+        self.assertEqual(summary["region_rows"], 17)
+
+    def test_partial_is_not_complete_and_lower_grade_not_dropped(self):
+        back = face("back")
+        back["whitening"]["regions"]["top_left"]["damage_metrics"].update(
+            status="partial", coverage=.5, evaluated_area_mm2=10)
+        self.write("pair.json", {"front": face("front"), "back": back})
+        self.run_rows(self.row(actual_grade="5"))
+        card, = self.read("cards.csv")
+        self.assertEqual(card["actual_grade"], "5.0")
+        self.assertEqual(card["measurements_complete"], "False")
+
+    def test_group_split_shared_and_stable_across_order(self):
+        self.pair()
+        self.pair("pair2.json", "second")
+        a = self.row()
+        b = self.row(sample_id="sample-2", report_path="pair2.json", card_id="CARD-1")
+        self.run_rows(a, b)
+        first = {c["sample_id"]: c["split"] for c in self.read("cards.csv")}
+        second_dir = self.root / "output2"
+        self.run_rows(b, a, output=second_dir)
+        second = {c["sample_id"]: c["split"] for c in self.read("cards.csv", second_dir)}
+        self.assertEqual(first, second)
+        self.assertEqual(len(set(first.values())), 1)
+
+    def test_explicit_split_propagates_to_group(self):
+        self.pair()
+        a = self.row(split="test")
+        b = self.row(sample_id="sample-2")
+        self.run_rows(b, a)
+        self.assertEqual({c["split"] for c in self.read("cards.csv")}, {"test"})
+
+    def test_conflicting_groups_duplicate_ids_labels_and_files_rejected(self):
+        self.pair()
+        a = self.row(split="train")
+        for b in (
+            self.row(),
+            self.row(sample_id="sample-2", split="test"),
+            self.row(sample_id="sample-2", actual_grade="8"),
+            self.row(sample_id="sample-2", card_id="other"),
+        ):
+            with self.subTest(row=b), self.assertRaises(ValueError):
+                self.run_rows(a, b)
+            self.assertFalse(self.output.exists())
+
+    def test_invalid_grade_or_missing_reference_rejected(self):
+        self.pair()
+        for change in ({"actual_grade": "nan"}, {"actual_grade": "10.5"},
+                       {"actual_grade": "8.3"}, {"grade_reference": ""},
+                       {"capture_source": "unrecognized"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.run_rows(self.row(**change))
+            self.assertFalse(self.output.exists())
+
+    def test_below_range_baseline_and_bgs_half_grade_policy(self):
+        front = face("front")
+        front["damage_severity"]["corners"]["regions"]["top_left"]["observed_level"] = 6
+        self.write("pair.json", {"front": front, "back": face("back")})
+        self.run_rows(self.row(grader="BGS", actual_grade="8.5"))
+        card, = self.read("cards.csv")
+        self.assertEqual(card["baseline_status"], "below_modeled_range")
+        self.assertEqual(card["baseline_grade"], "")
+        self.assertEqual(card["baseline_minus_actual"], "")
+        self.assertEqual(card["actual_grade_in_project_scale"], "False")
+
+    def test_same_side_rejected_and_output_not_overwritten(self):
+        self.write("front.json", face("front"))
+        with self.assertRaisesRegex(ValueError, "Duplicate card side"):
+            self.run_rows(self.row(report_path="front.json", second_report_path="front.json"))
+        self.assertFalse(self.output.exists())
+        self.pair()
+        self.run_rows(self.row())
+        original = (self.output / "cards.csv").read_bytes()
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            self.run_rows(self.row(actual_grade="10"))
+        self.assertEqual((self.output / "cards.csv").read_bytes(), original)
+
+
+if __name__ == "__main__":
+    unittest.main()
