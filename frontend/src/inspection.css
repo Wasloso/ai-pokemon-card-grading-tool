@@ -56,3 +56,35 @@
 .preview-heading-actions .preview-side-picker { display: flex; align-items: center; gap: 4px; margin: 0; padding: 4px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-inset); }
 .preview-side-picker button { padding: 5px 12px; font-size: .8rem; }
 .paired-report-link { display: inline-block; margin-top: 6px; }
+
+/* Section shortcuts stay available while inspecting large previews. */
+.inspection-workspace { --inspection-offset: 68px; }
+.inspection-navigation {
+  position: sticky; top: 0; z-index: 20;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px;
+  max-width: 560px; margin: 14px 0 0; padding: 6px;
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: var(--surface-inset); box-shadow: var(--shadow-panel);
+}
+.inspection-navigation button { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; padding: 8px 5px; font-size: .79rem; white-space: nowrap; border-color: transparent; background: transparent; }
+.inspection-navigation button svg { flex: 0 0 auto; color: var(--accent); }
+.inspection-workspace .inspection-anchor { scroll-margin-block-start: var(--inspection-offset); }
+.inspection-anchor:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.result-details.inspection-summary { top: var(--inspection-offset); max-height: min(760px, calc(100dvh - var(--inspection-offset) - 16px)); scroll-padding: 7px; }
+@media (max-width: 950px), (max-height: 650px) {
+  .result-details.inspection-summary { position: static; max-height: none; overflow: visible; }
+}
+@media (max-width: 600px) {
+  .inspection-workspace { --inspection-offset: 106px; }
+  .inspection-navigation { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .inspection-navigation button { justify-content: flex-start; padding-inline: 8px; }
+}
+.preview-side-picker button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.side-dirty-dot { display: inline-block; flex: 0 0 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--warning); }
+/* A touch gesture on empty fitted preview space can scroll the page.
+   Editing handles still capture gestures; magnified views retain panning. */
+@media (pointer: coarse) {
+  .editor-viewport:not(.editor-zoomed) .editor-stage svg { touch-action: pan-y; }
+  .editor-stage .line-hit, .editor-stage .outer-handle, .editor-stage .inner-handle { touch-action: none; }
+  .editor-stage .line-hit { stroke-width: 22; }
+}

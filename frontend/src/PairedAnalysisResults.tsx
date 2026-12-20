@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import './inspection.css'
 import AnalysisResults from './AnalysisResults'
 import type { AnalysisResponse, CardSide, PairedAnalysisResponse } from './api'
@@ -16,6 +16,10 @@ export default function PairedAnalysisResults({ result, ready, busy, onResult, o
   onBusyChange: (busy: boolean) => void
 }) {
   const [selectedSide, setSelectedSide] = useState<CardSide>('front')
+  const [dirtySides, setDirtySides] = useState<Record<CardSide, boolean>>({ front: false, back: false })
+  const markDirty = useCallback((side: CardSide, dirty: boolean) => {
+    setDirtySides(previous => previous[side] === dirty ? previous : { ...previous, [side]: dirty })
+  }, [])
   const [location, setLocation] = useState<DamageLocation | null>(null)
   const activeSideButton = useRef<HTMLButtonElement>(null)
   const focusSideButton = useRef(false)
@@ -72,10 +76,12 @@ export default function PairedAnalysisResults({ result, ready, busy, onResult, o
   return <>
     {SIDES.map((side) => <div key={side} hidden={selectedSide !== side}>
       <AnalysisResults paired result={{ analysis_id: result.analysis_id, report: result[side] }}
-        ready={ready} sideNavigation={<div className="preview-tabs preview-side-picker" role="group" aria-label="Side to inspect">
+        ready={ready} onDirtyChange={markDirty} sideNavigation={<div className="preview-tabs preview-side-picker" role="group" aria-label="Side to inspect">
           {SIDES.map(choice => <button key={choice} type="button" aria-pressed={side === choice}
             ref={side === selectedSide && choice === side ? activeSideButton : undefined}
-            disabled={busy} onClick={() => navigate(choice)}>{SIDE_LABELS[choice]}</button>)}
+            disabled={busy} title={dirtySides[choice] ? `${SIDE_LABELS[choice]} — unsaved edits` : SIDE_LABELS[choice]}
+            aria-description={dirtySides[choice] ? 'Unsaved edits' : undefined}
+            onClick={() => navigate(choice)}>{SIDE_LABELS[choice]}{dirtySides[choice] && <span className="side-dirty-dot" aria-hidden="true" />}</button>)}
         </div>} locateRequest={location} onLocate={locate} combinedCentering={combinedCentering} onResult={onResult} onBusyChange={onBusyChange} />
     </div>)}
     <a className="result-link paired-report-link" href={`/api/paired-analyses/${result.analysis_id}`} target="_blank" rel="noreferrer">View full JSON report ↗</a>

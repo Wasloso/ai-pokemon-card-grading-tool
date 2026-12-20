@@ -6,7 +6,7 @@ import PairedAnalysisResults from './PairedAnalysisResults'
 import Sidebar, { type Page } from './Sidebar'
 import SessionHistory, { useHistoryData, downloadReport } from './SessionHistory'
 import { GradesProvider } from './GradesPanel'
-import { Image, Images, ScanLine, ArrowRight, LoaderCircle, Info } from 'lucide-react'
+import { Image, Images, ScanLine, ArrowRight, LoaderCircle, Info, Download } from 'lucide-react'
 import PhotoInput, { type Photo } from './PhotoInput'
 import './upload.css'
 
@@ -166,7 +166,7 @@ export default function AnalysisWorkspace({ ready, aiAvailable, checking, connec
       <main className="workspace">
       <div className="panel-heading">
         <h1 ref={heading} tabIndex={-1}>{page === 'new' ? 'New Analysis' : page === 'analysis' ? 'Analysis' : 'History'}</h1>
-        {page === 'analysis' && result && <button type="button" disabled={locked} onClick={() => downloadReport(result)}>Download saved JSON</button>}
+        {page === 'analysis' && result && <button type="button" disabled={locked} className="workspace-download" onClick={() => downloadReport(result)}><Download size={17} aria-hidden="true" /> Download saved JSON</button>}
       </div>
       {connectionError && <p role="alert" className="error">{connectionError} Check the backend on port 8000. <button onClick={refresh}>Retry</button></p>}
       <section hidden={page !== 'new'} className="new-analysis" aria-label="New card analysis">
@@ -257,6 +257,12 @@ export default function AnalysisWorkspace({ ready, aiAvailable, checking, connec
       {sessionBusy && <p role="status" className="footnote">Updating saved analyses…</p>}
       {sessionError && <p role="alert" className="error">{sessionError}</p>}
       <div hidden={page !== 'analysis'}>
+      {!result && page === 'analysis' && <section className="panel analysis-empty">
+        <h2>No analysis open</h2>
+        <p>Start a new analysis or open a saved session from History.</p>
+        <div className="session-actions"><button type="button" className="primary-button" disabled={locked} onClick={() => navigate('new')}>New Analysis</button>
+          <button type="button" disabled={locked} onClick={() => navigate('history')}>History</button></div>
+      </section>}
       {result && <GradesProvider key={`${result.analysis_id}:${resultEpoch}`} analysisId={result.analysis_id}
         paired={!('report' in result)} singleSide={'report' in result ? result.report.card_side : 'front'}
         ready={ready && page === 'analysis' && !sessionBusy} busy={correctionBusy || sessionBusy || busy} revision={historyVersion}>

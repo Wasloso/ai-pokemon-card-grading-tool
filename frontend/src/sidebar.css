@@ -40,3 +40,5 @@
 @media (prefers-reduced-motion: reduce) {
   .nav-rail, .rail-item span { transition: none; }
 }
+.rail-spinner { animation: spin .8s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .rail-spinner { animation: none; } }

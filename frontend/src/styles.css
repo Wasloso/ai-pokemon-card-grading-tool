@@ -268,3 +268,13 @@ a:hover { color: var(--accent-hover); }
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
 }
+
+.workspace-download { display: inline-flex; align-items: center; gap: 8px; }
+.analysis-empty .session-actions { margin-top: 16px; }
+@media (max-width: 600px) {
+  .workspace .panel-heading { gap: 9px; }
+  .session-history .session-row { align-items: stretch; }
+  .session-history .session-actions { gap: 6px; }
+  .session-history .session-actions button { padding: 8px 10px; }
+  .session-history .session-list { max-height: none; }
+}

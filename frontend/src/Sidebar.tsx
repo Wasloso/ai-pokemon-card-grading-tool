@@ -43,7 +43,7 @@ export default function Sidebar({ page, navigate, hasResult, ready, checking, re
   }, [])
 
   return <aside className="nav-rail" ref={rail} data-open={open}
-    onPointerEnter={e => { if (e.pointerType === 'mouse') setOpen(true) }}
+    onPointerEnter={e => { if (e.pointerType === 'mouse' && window.matchMedia('(hover: hover) and (pointer: fine)').matches) setOpen(true) }}
     onPointerLeave={e => {
       if (e.pointerType === 'mouse' && !rail.current?.querySelector(':focus-visible')) setOpen(false)
     }}
@@ -56,13 +56,13 @@ export default function Sidebar({ page, navigate, hasResult, ready, checking, re
       onClick={() => setOpen(!open)}><PanelLeft /><span>Card Grader</span></button>
     <nav aria-label="Workspace">
       {([['new', 'New Analysis', Plus], ['analysis', 'Analysis', ScanLine], ['history', 'History', History]] as const)
-        .map(([id, title, Icon]) => <button key={id} className="rail-item" aria-label={title}
+        .map(([id, title, Icon]) => <button key={id} className="rail-item" aria-label={title} title={title}
           disabled={locked || (id === 'analysis' && !hasResult)}
           aria-current={page === id ? 'page' : undefined}
           onClick={() => { setOpen(false); navigate(id) }}>
           <Icon /><span>{title}</span>
         </button>)}
-      <button className="rail-item" aria-label="Recent Analyses" aria-expanded={open && recent}
+      <button className="rail-item" aria-label="Recent Analyses" title="Recent Analyses" aria-expanded={open && recent}
         aria-controls="recent-list" onClick={() => { setRecent(!open || !recent); setOpen(true) }}>
         <Clock /><span>Recent Analyses</span>
       </button>
@@ -78,7 +78,7 @@ export default function Sidebar({ page, navigate, hasResult, ready, checking, re
     </nav>
     <button className="rail-item rail-status" aria-label={label + ' — refresh backend status'}
       title="Refresh backend status" disabled={checking || locked} onClick={refresh}>
-      <Status className={checking ? '' : ready ? 'good' : 'bad'} /><span aria-live="polite">{label}</span>
+      <Status aria-hidden="true" className={checking ? 'rail-spinner' : ready ? 'good' : 'bad'} /><span aria-live="polite">{label}</span>
     </button>
   </aside>
 }

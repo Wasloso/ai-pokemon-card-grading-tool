@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { artifactUrl, correctGeometry, correctCentering, resetAnalysis, type AnalysisResponse, type CardSide, type AnalysisTarget, type ConditionReport } from './api'
 import BorderEditor from './BorderEditor'
-import { Check, Undo2, RotateCcw, ExternalLink, ScanLine, CircleCheck, CircleAlert } from 'lucide-react'
+import { Check, Undo2, RotateCcw, ExternalLink, ScanLine, CircleCheck, CircleAlert, Award, RectangleHorizontal, Search } from 'lucide-react'
 import './inspection.css'
 import GradeEstimates from './GradeEstimates'
 import GradesPanel from './GradesPanel'
@@ -75,13 +75,14 @@ function ConditionTable({ title, section, names, ai = false, edges = false, onIn
   )
 }
 
-export default function AnalysisResults({ result, paired = false, ready, onResult, onBusyChange, combinedCentering, locateRequest, onLocate, sideNavigation }: {
+export default function AnalysisResults({ result, paired = false, ready, onResult, onBusyChange, combinedCentering, locateRequest, onLocate, sideNavigation, onDirtyChange }: {
   result: AnalysisResponse
   paired?: boolean
   locateRequest?: DamageLocation | null
   onLocate?: (side: CardSide, region: DamageRegion) => void
   combinedCentering?: ReactNode
   sideNavigation?: ReactNode
+  onDirtyChange?: (side: CardSide, dirty: boolean) => void
   ready: boolean
   onResult: (result: AnalysisResponse) => void
   onBusyChange: (busy: boolean) => void
@@ -100,16 +101,28 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
   const [localRequest, setLocalRequest] = useState<DamageLocation | null>(null)
   const [highlight, setHighlight] = useState<DamageLocation | null>(null)
   const previewRef = useRef<HTMLDivElement>(null)
+  const gradesRef = useRef<HTMLElement>(null)
+  const centeringRef = useRef<HTMLElement>(null)
+  const damageRef = useRef<HTMLDivElement>(null)
+  const sections = [
+    { key: 'preview', label: 'Card preview', Icon: ScanLine, ref: previewRef },
+    { key: 'grades', label: 'Grades', Icon: Award, ref: gradesRef },
+    { key: 'centering', label: 'Centering', Icon: RectangleHorizontal, ref: centeringRef },
+    { key: 'damage', label: 'Damage', Icon: Search, ref: damageRef },
+  ] as const
+
+  function jumpTo(element: HTMLElement | null) {
+    element?.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' })
+    element?.focus({ preventScroll: true })
+  }
   const location = paired ? locateRequest : localRequest
   useEffect(() => {
     if (!location || location.side !== report.card_side) return
     setHighlight(location)
     setSelectedRegion(location.region)
     // The paired view has already made this side visible when the effect runs.
-    previewRef.current?.scrollIntoView({ block: 'start' })
-    previewRef.current?.focus({ preventScroll: true })
+    jumpTo(previewRef.current)
   }, [location, report.card_side])
-  const damageRef = useRef<HTMLDivElement>(null)
   const [busy, setBusy] = useState(false)
   const [editing, setEditing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -119,6 +132,7 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
   const outerChanged = !sameCorners(corners, initialCorners(p))
   const innerChanged = !sameLines(lines, starting.lines)
   const dirty = outerChanged || innerChanged
+  useEffect(() => { onDirtyChange?.(report.card_side, dirty) }, [dirty, report.card_side, onDirtyChange])
   const projected = reprojectLines(corners, lines, p)
   const draft = dirty && projected && (!starting.estimated || innerChanged) ? centeringRatios(projected, p) : null
 
@@ -136,8 +150,7 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
   function inspect(region: DamageRegion) {
     if (editing) return
     setSelectedRegion(region)
-    damageRef.current?.scrollIntoView({ block: 'start' })
-    damageRef.current?.focus({ preventScroll: true })
+    jumpTo(damageRef.current)
   }
 
   function locate(side: CardSide, region: DamageRegion) {
@@ -210,8 +223,14 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
           <ul>{report.capture_quality.issues.map((issue) => <li key={issue.code}>{issue.message}</li>)}</ul>
         </> : <p className="footnote">No obvious photo quality issues detected.</p>}
       </details>}
+      <nav className="inspection-navigation" aria-label="Inspection sections">
+        {sections.map(({ key, label, Icon, ref }) => <button key={key} type="button"
+          aria-controls={`${titleId}-${key}`} onClick={() => jumpTo(ref.current)}>
+          <Icon size={16} aria-hidden="true" /><span>{label}</span>
+        </button>)}
+      </nav>
       <div className="results-grid inspection-grid">
-        <div ref={previewRef} tabIndex={-1} className="result-image-column inspection-card">
+        <div ref={previewRef} id={`${titleId}-preview`} tabIndex={-1} className="result-image-column inspection-card inspection-anchor">
           <div className="inspection-card-heading">
             <h3><ScanLine size={19} aria-hidden="true" /> Card preview</h3>
             <div className="preview-heading-actions">
@@ -238,8 +257,8 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
           <a className="result-link" href={artifactUrl(target, 'outline.png', revision)} target="_blank" rel="noreferrer">View saved original outline <ExternalLink size={14} aria-hidden="true" /></a>
         </div>
         <div className="result-details inspection-card inspection-summary">
-          <GradesPanel side={report.card_side} dirty={dirty} onLocate={!busy && !editing ? locate : undefined} />
-          <section className="result-section">
+          <GradesPanel sectionRef={gradesRef} sectionId={`${titleId}-grades`} side={report.card_side} dirty={dirty} onLocate={!busy && !editing ? locate : undefined} />
+          <section ref={centeringRef} id={`${titleId}-centering`} tabIndex={-1} className="result-section inspection-anchor" aria-label="Centering">
             <h3>Centering</h3>
             <p className="footnote">{dirty ? 'Live preview · Unsaved' : <><Status value={report.centering.status} />{report.centering.provisional && ' · Requires review'}</>}</p>
             <Ratio title="Horizontal" labels={['Left', 'Right']} values={horizontal} />
@@ -256,7 +275,7 @@ export default function AnalysisResults({ result, paired = false, ready, onResul
           <ConditionTable title="AI corner wear" section={report.corner_wear} names={CORNER_NAMES} onInspect={inspect} ai />
         </div>
       </div>
-      <div ref={damageRef} tabIndex={-1} className="damage-anchor inspection-card inspection-damage">
+      <div ref={damageRef} id={`${titleId}-damage`} tabIndex={-1} className="damage-anchor inspection-card inspection-damage inspection-anchor">
         {editing ? <DamageMaskEditor target={target} region={selectedRegion}
           originalUrl={artifactUrl(target, inspectRegion(report, selectedRegion).paths.original!, revision)}
           onCancel={() => { setEditing(false); onBusyChange(false) }}

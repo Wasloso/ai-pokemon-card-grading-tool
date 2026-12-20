@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useState, type ReactNode, type Ref } from 'react'
 import { RefreshCw, ChevronDown } from 'lucide-react'
 import './grades-panel.css'
 import type { CardSide } from './api'
@@ -64,7 +64,7 @@ export function GradesProvider({ analysisId, paired, singleSide, ready, busy, re
   }}>{children}</GradeContext.Provider>
 }
 
-export default function GradesPanel({ side, dirty, onLocate }: { side: CardSide; dirty: boolean; onLocate?: LocateDamage }) {
+export default function GradesPanel({ side, dirty, onLocate, sectionRef, sectionId }: { side: CardSide; dirty: boolean; onLocate?: LocateDamage; sectionRef?: Ref<HTMLElement>; sectionId?: string }) {
   const state = useContext(GradeContext)
   const titleId = useId()
   if (!state) return null
@@ -73,7 +73,7 @@ export default function GradesPanel({ side, dirty, onLocate }: { side: CardSide;
   const selectedSides: CardSide[] = scope === 'card' ? ['front', 'back'] : [scope]
   const warnings = data ? [...new Set(selectedSides.flatMap(s => data.grades.observations[s]?.review_reasons ?? []))].sort() : []
 
-  return <section className="result-section inline-grades" aria-labelledby={titleId}>
+  return <section ref={sectionRef} id={sectionId} tabIndex={-1} className="result-section inline-grades inspection-anchor" aria-labelledby={titleId}>
     <div className="inline-grades-heading">
       <h3 id={titleId}>Estimated grades</h3>
       <button type="button" className="grade-refresh" title="Refresh saved grades" aria-label="Refresh saved grades"
