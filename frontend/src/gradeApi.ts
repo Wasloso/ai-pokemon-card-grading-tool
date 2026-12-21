@@ -34,6 +34,7 @@ export interface CriterionEstimate {
 
 export interface GradeEstimate extends CriterionEstimate {
   criteria?: Record<Criterion, CriterionEstimate>
+  review_preview?: GradeEstimate
   special_designation: null
 }
 
@@ -93,6 +94,11 @@ function criterion(value: unknown, grader: Grader): value is CriterionEstimate {
 }
 function estimate(value: unknown, grader: Grader, hasCriteria: boolean): value is GradeEstimate {
   if (!record(value) || value.special_designation !== null) return false
+  if (value.review_preview !== undefined) {
+    const preview = value.review_preview
+    if (!hasCriteria || value.status !== 'incomplete' || !record(preview) ||
+        preview.review_preview !== undefined || !estimate(preview, grader, true)) return false
+  }
   const criteria = value.criteria
   return criterion(value, grader) && (hasCriteria
     ? record(criteria) && CRITERIA.every(c => criterion(criteria[c], grader))

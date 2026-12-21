@@ -2,6 +2,7 @@ import base64
 import binascii
 from copy import deepcopy
 
+import cv2
 import numpy as np
 
 from card_grader.card_boundary import BoundaryFit
@@ -74,6 +75,32 @@ def restore_region(report, name, image, mask):
             or np.any(mask & ~region.analysis_mask) or int(mask.sum()) != entry.get("candidate_pixels")):
         raise ValueError("Saved mask does not match reconstructed analysis band")
     return region
+
+
+def compare_components(automatic, reviewed):
+    """Match 8-connected defects once per mask, with IoU >= 0.5."""
+    if automatic.shape != reviewed.shape or automatic.ndim != 2:
+        raise ValueError("Incompatible mask dimensions")
+    n, left, stats_a, _ = cv2.connectedComponentsWithStats(automatic.astype(np.uint8))
+    m, right, stats_b, _ = cv2.connectedComponentsWithStats(reviewed.astype(np.uint8))
+    overlap = automatic & reviewed
+    pairs, counts = np.unique(left[overlap].astype(np.int64) * m + right[overlap],
+                              return_counts=True)
+    a, b = np.divmod(pairs, m)
+    union = stats_a[a, cv2.CC_STAT_AREA] + stats_b[b, cv2.CC_STAT_AREA] - counts
+    iou = counts / union
+    used_a, used_b = set(), set()
+    for i in np.argsort(-iou):
+        if iou[i] < 0.5:
+            break
+        if a[i] not in used_a and b[i] not in used_b:
+            used_a.add(a[i])
+            used_b.add(b[i])
+    matched = len(used_a)
+    return {"minimum_iou": 0.5, "matched": matched,
+            "automatic_only": n - 1 - matched, "reviewed_only": m - 1 - matched,
+            "precision": matched / (n - 1) if n > 1 else None,
+            "recall": matched / (m - 1) if m > 1 else None}
 
 
 def corrected_report(report, name, region, old_mask, new_mask):

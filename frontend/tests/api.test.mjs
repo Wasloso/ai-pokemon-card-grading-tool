@@ -820,3 +820,17 @@ test('comparison uses original and a reported derived crop from the same region'
     assert.equal(comparisonView({ ...region, paths: { ...region.paths, preview: null, mask: null } }, 'original'), null)
   }
 })
+
+test('review preview is optional and cannot replace a missing side or bypass grade validation', () => {
+  const data = gradingPayload(true)
+  const card = data.grades.graders.PSA.card
+  card.review_preview = structuredClone(card)
+  card.status = 'incomplete'
+  card.grade = null
+  assert.equal(parseGradeResponse(data, gradingId).grades.graders.PSA.card.review_preview.grade, 9)
+  const single = gradingPayload()
+  single.grades.graders.PSA.card.review_preview = card.review_preview
+  assert.throws(() => parseGradeResponse(single, gradingId), /Unexpected grade/)
+  card.review_preview.grade = 11
+  assert.throws(() => parseGradeResponse(data, gradingId), /Unexpected grade/)
+})

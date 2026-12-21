@@ -173,3 +173,22 @@ class TestGradingEngine(unittest.TestCase):
         for args in ((), (front,front), ({},), (front,back,front)):
             with self.assertRaises(ValueError):
                 estimate_grades(*args)
+
+
+def test_review_preview_preserves_strict_limits_and_missing_data():
+    front = face("front", ratio=56)
+    front["geometry_status"] = "needs_review"
+    front["centering"]["provisional"] = True
+    reports = [front, face("back")]
+    saved = deepcopy(reports)
+    result = estimate_grades(*reports)["graders"]["PSA"]["card"]
+    assert reports == saved
+    assert result["grade"] is None
+    assert result["review_preview"]["grade"] == 9
+    del front["damage_severity"]["edges"]["regions"]["top"]
+    front["centering"]["horizontal"] = None
+    preview = estimate_grades(*reports)["graders"]["PSA"]["card"]["review_preview"]
+    assert preview["grade"] is None
+    assert preview["criteria"]["edges"]["status"] == "incomplete"
+    assert preview["criteria"]["centering"]["status"] == "incomplete"
+    assert preview["criteria"]["corners"]["grade"] == 10

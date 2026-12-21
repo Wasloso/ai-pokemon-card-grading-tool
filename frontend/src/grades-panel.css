@@ -70,3 +70,16 @@
 .factor-locations { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
 .factor-locations button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-size: .73rem; text-align: left; }
 .factor-locations button svg { flex: 0 0 auto; }
+
+.grade-review-preview {
+  margin: 10px 0;
+  padding: 10px 12px;
+  background: #e6ac4910;
+  border-left: 3px solid #e6ac49;
+  font-size: .82rem;
+  line-height: 1.45;
+}
+.grade-review-preview label { cursor: pointer; font-weight: 600; }
+.grade-review-preview input { accent-color: #e6ac49; vertical-align: middle; }
+.grade-review-preview p { margin: 5px 0 0; }
+.grade-preview-label { color: #efb85e; margin-left: .5em; font-weight: 500; }

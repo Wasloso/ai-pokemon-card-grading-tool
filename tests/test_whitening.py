@@ -113,3 +113,18 @@ def test_cli_front_not_supported(tmp_path):
     assert report['status'] == 'unsupported_layout'
     assert report['regions'] == {}
     assert not (out / 'whitening').exists()
+
+
+def test_pale_micro_chip_requires_multiple_pixels():
+    image, matrix = sample_card(background=0)
+    region = extract_damage_regions(image, matrix)["top_left"]
+    rgb = region.crop.image.copy()
+    rgb[region.card_mask] = (96, 105, 120)
+    inner = region.analysis_mask & ~region.boundary_mask
+    y, x = np.argwhere(inner & np.roll(inner, -1, axis=1))[50]
+    rgb[y, x] = (186, 198, 215)
+    region = replace(region, crop=replace(region.crop, image=rgb))
+    assert not detect_corner_whitening(region, version="v2").mask.any()
+    rgb[y, x + 1] = rgb[y, x]
+    result = detect_corner_whitening(region, version="v2")
+    assert result.metrics["micro_candidate_pixels"] == 2

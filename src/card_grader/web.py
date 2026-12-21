@@ -522,7 +522,7 @@ def _damage_snapshot(settings, analysis_id, name, side):
 
 def _save_damage(settings, analysis_id, name, correction, side):
     from PIL import Image
-    from card_grader.manual_damage import corrected_report, section_name, unpack_mask
+    from card_grader.manual_damage import compare_components, corrected_report, section_name, unpack_mask
     from card_grader.whitening import draw_whitening
     import numpy as np
 
@@ -550,6 +550,13 @@ def _save_damage(settings, analysis_id, name, correction, side):
         automatic = output / f"{prefix}/{name}_automatic_mask.png"
         if not automatic.exists():
             shutil.copyfile(_stored_file(results / mask_path), automatic)
+        with Image.open(_stored_file(automatic)) as image:
+            pixels = np.asarray(image.convert("L"))
+        if pixels.shape != new.shape or not np.isin(pixels, [0, 255]).all():
+            raise ValueError("Invalid original mask")
+        updated[prefix]["regions"][name]["manual_edit"]["component_comparison"] = (
+            compare_components(pixels == 255, new)
+        )
         Image.fromarray(new.astype(np.uint8) * 255).save(output / mask_path)
         Image.fromarray(draw_whitening(region.crop.image, new)).save(output / f"{prefix}/{name}_preview.png")
         (output / "report.json").write_text(json.dumps(updated, indent=2), encoding="utf-8")

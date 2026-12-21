@@ -140,3 +140,14 @@ def test_diagnostic_script(tmp_path):
     assert summary["status"] == "measured"
     assert summary["regions"]["top"]["candidate_pixels"] == 12
     assert len(list(output.glob("*.png"))) == 12
+
+
+def test_v2_exterior_streak_and_independent_chip():
+    image = sample()
+    image[:60] = 220
+    image[60:62, 260:310] = 220
+    image[66, 350:352] = 235
+    result = evaluate(image, version="v2")
+    assert result.metrics["reflection_excluded_pixels"] > 0
+    assert result.metrics["candidate_pixels"] == 2
+    assert sum(s["candidate_pixels"] for s in result.metrics["segments"]) == 2

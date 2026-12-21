@@ -81,6 +81,8 @@ def test_edit_round_trip(stored, name, section, monkeypatch):
     assert response.status_code == 200, response.text
     entry2 = response.json()["report"][section]["regions"][name]
     assert entry2["damage_metrics"]["damage_area_mm2"] == 0
+    assert entry2["manual_edit"]["component_comparison"]["automatic_only"] == 0
+    assert entry["manual_edit"]["component_comparison"]["reviewed_only"] > 0
     cleared_grades = _grades(client, base)
     assert cleared_grades == estimate_grades(response.json()["report"])
     cleared = cleared_grades["observations"]["back"]["observations"][category]["regions"][name]

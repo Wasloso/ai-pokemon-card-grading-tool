@@ -46,7 +46,8 @@ def _centering(report):
         # Manual centering is intentionally provisional (not independently
         # verified), but is a usable saved measurement on supported geometry.
         sides = _mapping(data.get("sides"))
-        if (data.get("outer_edge_status") != "supported"
+        if (data.get("outer_edge_status") != report.get("geometry_status")
+                or data.get("outer_edge_status") not in ("supported", "needs_review")
                 or any(_mapping(sides.get(name)).get("status") != "measured"
                        or _mapping(sides.get(name)).get("measurement_source") != "manual"
                        for name in REGIONS["edges"])):
@@ -135,7 +136,14 @@ def _face(report, standards):
             warnings.add("wear_whitening_disagreement")
     for item in observations.values():
         warnings.update(item["review_reasons"])
-    return dict(side=side, observations=observations, review_reasons=sorted(warnings))
+    flags = []
+    if report.get("geometry_status") == "needs_review":
+        flags.append("outer_geometry_needs_review")
+    if (report.get("geometry_status") in ("supported", "needs_review")
+            and _mapping(report.get("centering")).get("provisional") is True):
+        flags.append("centering_requires_review")
+    return dict(side=side, observations=observations, review_reasons=sorted(warnings),
+                preview_flags=flags)
 
 
 def _checks(face, rule, criteria):
@@ -199,11 +207,33 @@ def _evaluate(faces, rules, criteria=CRITERIA):
                 blockers=blockers, rule_evaluations=trials)
 
 
-def _result(faces, rules):
+def _strict_result(faces, rules):
     result = _evaluate(faces, rules)
     result["criteria"] = {name: _evaluate(faces, rules, (name,)) for name in CRITERIA}
     # These are numeric eligibility ceilings, not professional subgrades.
     result["special_designation"] = None
+    return result
+
+
+def _result(faces, rules):
+    result = _strict_result(faces, rules)
+    # Keep the saved estimate and all quality gates intact. Re-evaluate only
+    # complete observations whose sole blockers are explicit review flags.
+    if result["status"] != "incomplete":
+        return result
+    preview_faces = []
+    waived = []
+    for face in faces:
+        observations = dict(face["observations"])
+        for kind, item in observations.items():
+            blockers = set(item["blockers"])
+            if blockers and blockers <= set(face.get("preview_flags", [])):
+                observations[kind] = dict(item, status="measured")
+                waived.append(dict(side=face["side"], criterion=kind, reasons=sorted(blockers)))
+        preview_faces.append(dict(face, observations=observations))
+    if waived:
+        result["review_preview"] = _strict_result(preview_faces, rules)
+        result["review_preview"]["waived"] = waived
     return result
 
 

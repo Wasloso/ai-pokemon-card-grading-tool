@@ -67,10 +67,15 @@ export function GradesProvider({ analysisId, paired, singleSide, ready, busy, re
 export default function GradesPanel({ side, dirty, onLocate, sectionRef, sectionId }: { side: CardSide; dirty: boolean; onLocate?: LocateDamage; sectionRef?: Ref<HTMLElement>; sectionId?: string }) {
   const state = useContext(GradeContext)
   const titleId = useId()
+  const [includeReview, setIncludeReview] = useState(true)
   if (!state) return null
   const { paired, mode, setMode, data, error, available, busy, refresh } = state
   const scope: Scope = paired && mode === 'card' ? 'card' : side
   const selectedSides: CardSide[] = scope === 'card' ? ['front', 'back'] : [scope]
+  const hasPreview = data && GRADERS.some(grader => {
+    const entry = data.grades.graders[grader]
+    return (scope === 'card' ? entry.card : entry.faces[scope])?.review_preview
+  })
   const warnings = data ? [...new Set(selectedSides.flatMap(s => data.grades.observations[s]?.review_reasons ?? []))].sort() : []
 
   return <section ref={sectionRef} id={sectionId} tabIndex={-1} className="result-section inline-grades inspection-anchor" aria-labelledby={titleId}>
@@ -87,14 +92,23 @@ export default function GradesPanel({ side, dirty, onLocate, sectionRef, section
     {dirty && <p className="review-note">Unsaved edits affect live centering only. Apply changes to update these grades.</p>}
     {!available ? <p role="status" className="footnote">{busy ? 'Grades will refresh after the analysis updates.' : 'Grades unavailable while the backend is offline.'}</p>
       : error ? <p role="alert" className="error">{error}</p> : !data ? <p role="status" className="footnote">Loading grades…</p> : <>
+      {hasPreview && <div className="grade-review-preview">
+        <label><input type="checkbox" checked={includeReview}
+          onChange={event => setIncludeReview(event.target.checked)} /> Include measurements needing review</label>
+        <p>{includeReview
+          ? 'Preview only. Check the outer frame, inner lines and whitening masks. Reflections can lower these estimates.'
+          : 'Estimates are withheld where saved measurements need review.'}</p>
+      </div>}
       <div className="inline-grade-grid">
         {GRADERS.map(grader => {
           const entry = data.grades.graders[grader]
-          const estimate = scope === 'card' ? entry.card : entry.faces[scope]
+          const saved = scope === 'card' ? entry.card : entry.faces[scope]
+          const preview = includeReview && saved?.review_preview
+          const estimate = preview || saved
           if (!estimate) return null
           return <details className="inline-grade-card" key={`${grader}:${scope}`}>
             <summary aria-label={`${grader} estimated grade: ${gradeLabel(estimate)}. Show details`}>
-              <span className="inline-grade-brand">{grader}</span>
+              <span className="inline-grade-brand">{grader}{preview && <small className="grade-preview-label">Preview</small>}</span>
               <strong className={'grade-number ' + (estimate.status === 'estimated' ? '' : 'grade-unavailable')}>{gradeLabel(estimate)}</strong>
               <ChevronDown size={16} aria-hidden="true" className="grade-chevron" />
             </summary>

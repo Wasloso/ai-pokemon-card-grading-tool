@@ -98,6 +98,29 @@ def _components(raw: np.ndarray, minimum: int) -> np.ndarray:
     return keep[labels]
 
 
+def _reflection_mask(region, mask):
+    """Separate thin boundary streaks continuing into a bright exterior."""
+    rejected = np.zeros_like(mask)
+    if not mask.any():
+        return rejected
+    rgb = region.crop.image
+    exterior = region.roi_mask & ~region.card_mask
+    bright = exterior & (rgb.min(axis=2) >= 175) & (np.ptp(rgb, axis=2) <= 45)
+    if not bright.any():
+        return rejected
+    adjacent = cv2.dilate(bright.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    sizes = stats[:, cv2.CC_STAT_AREA]
+    boundary = np.bincount(labels[region.boundary_mask], minlength=count)
+    continuing = np.bincount(labels[adjacent], minlength=count)
+    span = stats[:, 2:4].max(axis=1)
+    # Never discard isolated micro defects, deep chips or an entire bright patch.
+    dubious = ((span >= 18) & (sizes <= 2.5 * span) &
+               (boundary >= 0.95 * sizes) & (continuing >= 0.8 * sizes))
+    dubious[0] = False
+    return dubious[labels]
+
+
 def _sensitive_candidates(
     region: DamageRegion, profile: WhiteningProfile, lightness: np.ndarray,
     saturation: np.ndarray, usable: np.ndarray, raw: np.ndarray, base: np.ndarray,
@@ -166,6 +189,14 @@ def _sensitive_candidates(
                  & (lightness - nearby_l >= l_floor)
                  & (nearby_s - saturation >= s_floor)
                  & (saturation <= min(155, profile.max_candidate_saturation + 30)))
+    # A compact, low-saturation chip can fall below the normal saturation
+    # drop on faded borders. Require strong local luminance contrast and
+    # exclude the unreliable outer fringe and single-pixel noise.
+    pale = (eligible & ~region.boundary_mask & supported & (near_support >= 0.4)
+            & (saturation <= 42) & (nearby_s - saturation >= 12)
+            & (ds >= np.maximum(12., 1.8 * noise_s))
+            & (lightness - nearby_l >= 18.) & (dl >= np.maximum(18., 3. * noise_l)))
+    micro_raw |= pale
     minimum = max(2, explicit_min_area or 2)
     micro = _components(micro_raw, minimum) & ~grown
     # Require each independent addition to be a real multi-pixel component,
@@ -265,6 +296,10 @@ def detect_corner_whitening(
             region, profile, lightness, saturation, usable, raw, base,
             min_component_area,
         )
+        rejected = _reflection_mask(region, base | expansion | micro)
+        base &= ~rejected
+        expansion &= ~rejected
+        micro &= ~rejected
         mask = base | expansion | micro
         _, _, final_stats, _ = cv2.connectedComponentsWithStats(
             mask.astype(np.uint8), connectivity=8
@@ -306,6 +341,9 @@ def detect_corner_whitening(
             micro_candidate_pixels=int(micro.sum()),
         )
         reasons = []
+        metrics["reflection_excluded_pixels"] = int(rejected.sum())
+        if rejected.any():
+            reasons.append("possible_exterior_reflection_excluded")
         if expansion.any() or micro.any():
             reasons.append("experimental_sensitive_candidates")
         if boundary_policy == "interior_only":
