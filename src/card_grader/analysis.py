@@ -256,6 +256,13 @@ def analyze_card(
                 or edge_quality["status"] != "supported"
             )
 
+    slab = detection["path"] == "slab_nested" or (
+        preview_corners is not None and previous.get("capture_type") == "slab"
+    )
+    if slab and centering["status"] in {"measured", "partial"}:
+        centering["provisional"] = True
+        centering.setdefault("review_reasons", []).append("slab_frame_requires_review")
+
     layout_assessment = classify_layout(rectified, side)
 
     show_centering = side == "back" or (
@@ -328,6 +335,7 @@ def analyze_card(
         "scope": "geometry_and_corner_regions",
         "geometry_source": geometry_source,
         "detection_path": detection["path"],
+        "capture_type": "slab" if slab else "unclassified",
         "geometry_corrections": geometry_corrections,
         "geometry_status": edge_quality["status"],
         "edge_quality": edge_quality,

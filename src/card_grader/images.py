@@ -19,7 +19,7 @@ MAX_BYTES = 15 * 1024 * 1024
 MAX_PIXELS = 24_000_000
 
 # Canonical extensions are selected from decoded contents, never upload names
-IMAGE_SUFFIXES = {"JPEG": ".jpg", "PNG": ".png", "TIFF": ".tiff", "HEIF": ".heic"}
+IMAGE_SUFFIXES = {"JPEG": ".jpg", "PNG": ".png", "TIFF": ".tiff", "HEIF": ".heic", "WEBP": ".webp"}
 SOURCE_FILENAMES = frozenset(f"source{suffix}" for suffix in IMAGE_SUFFIXES.values())
 
 # Decode a supported still image into an oriented RGB image and its canonical extension
@@ -37,7 +37,7 @@ def decode_image_with_suffix(data: bytes) -> tuple[np.ndarray, str]:
 
             suffix = IMAGE_SUFFIXES[image.format]
             # New formats must represent one photo, not a document or image sequence.
-            if image.format in {"TIFF", "HEIF"} and getattr(image, "n_frames", 1) != 1:
+            if image.format in {"TIFF", "HEIF", "WEBP"} and getattr(image, "n_frames", 1) != 1:
                 raise ValueError("Multiple images are not supported; upload one photo per side")
 
             # The analysis thresholds assume 8-bit RGB. Reject high-bit-depth TIFF

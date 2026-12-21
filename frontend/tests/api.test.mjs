@@ -583,17 +583,17 @@ test('JSON export preserves complete saved reports including extra fields', () =
 
 import { ACCEPTED_IMAGE_TYPES, createPairedAnalysis } from '../src/api.ts'
 
-test('file picker offers JPEG, PNG, TIFF and HEIF but not WebP', () => {
+test('file picker offers JPEG, PNG, TIFF and HEIF and WebP', () => {
   const types = ACCEPTED_IMAGE_TYPES.split(',')
   for (const type of ['image/jpeg', 'image/png', 'image/tiff', 'image/heic', 'image/heif', '.jpg', '.jpeg', '.png', '.tif', '.tiff', '.heic', '.heif']) {
     assert.ok(types.includes(type), type)
   }
-  assert.ok(!types.includes('.webp'))
-  assert.ok(!types.includes('image/webp'))
+  assert.ok(types.includes('.webp'))
+  assert.ok(types.includes('image/webp'))
 })
 
 test('new image formats are uploaded unchanged even when MIME is unknown', async () => {
-  for (const extension of ['tif', 'tiff', 'heic', 'heif']) {
+  for (const extension of ['webp', 'tif', 'tiff', 'heic', 'heif']) {
     const photo = new File([new Uint8Array([0, 15, 255])], `card.${extension}`)
     await createAnalysis(photo, options, undefined, async (path, init) => {
       assert.equal(path, '/api/analyses')

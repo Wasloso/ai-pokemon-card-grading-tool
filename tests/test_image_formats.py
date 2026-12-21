@@ -58,9 +58,16 @@ def test_multipage_tiff_and_high_bit_depth_are_rejected():
         images.decode_image(encoded(high_depth, "TIFF"))
 
 
-def test_webp_remains_unsupported():
-    raw = encoded(Image.new("RGB", (40, 20)), "WEBP")
-    with pytest.raises(ValueError, match="Unsupported image format"):
+def test_still_webp(card):
+    raw = encoded(card, "WEBP", lossless=True)
+    rgb, suffix = images.decode_image_with_suffix(raw)
+    assert suffix == ".webp"
+    np.testing.assert_array_equal(rgb, np.asarray(card))
+
+
+def test_animated_webp_rejected(card):
+    raw = encoded(card, "WEBP", save_all=True, append_images=[Image.new("RGB", card.size)])
+    with pytest.raises(ValueError, match="Multiple images"):
         images.decode_image(raw)
 
 

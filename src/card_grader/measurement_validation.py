@@ -163,27 +163,32 @@ def evaluate(folder):
                 if center.get(axis) is not None:
                     row[axis] = center[axis][0]
                     row[axis + "_error_pp"] = row[axis] - ref["centering"][axis][0]
-        if data["regions"]:
-            # Reference corners already include rotation. Keep the crop grid fixed.
-            output = base / "fixed"
-            try:
-                fixed = analyze_card(
-                    source,
-                    output,
-                    side=side,
-                    source_corners=ref["corners"],
-                    whitening_enabled=True,
-                    edge_whitening=True,
-                )
-            except ValueError as exc:
-                row["errors"]["fixed"] = str(exc)
-            else:
-                for n in data["regions"]:
-                    if entry(fixed, n).get("status") != "measured":
-                        row["errors"][n] = "unavailable"
-                        continue
-                    pred = mask(output / section_name(n) / f"{n}_mask.png")
-                    row["masks"][n] = counts(pred, mask(folder / f"{n}.png"))
+        # Reference corners already include rotation. Keep the crop grid fixed.
+        output = base / "fixed"
+        try:
+            fixed = analyze_card(
+                source,
+                output,
+                side=side,
+                source_corners=ref["corners"],
+                whitening_enabled=bool(data["regions"]),
+                edge_whitening=bool(data["regions"]),
+            )
+        except ValueError as exc:
+            row["errors"]["fixed"] = str(exc)
+        else:
+            for axis in AXES:
+                value = fixed["centering"].get(axis)
+                if value is not None:
+                    row[axis + "_fixed_error_pp"] = value[0] - ref["centering"][axis][0]
+                    if axis in row:
+                        row[axis + "_geometry_delta_pp"] = row[axis] - value[0]
+            for n in data["regions"]:
+                if entry(fixed, n).get("status") != "measured":
+                    row["errors"][n] = "unavailable"
+                    continue
+                pred = mask(output / section_name(n) / f"{n}_mask.png")
+                row["masks"][n] = counts(pred, mask(folder / f"{n}.png"))
     return row
 
 
@@ -192,7 +197,11 @@ def summary(rows):
     for key in (
         "outer_mean_px",
         "outer_pct_diagonal",
-        *(a + "_error_pp" for a in AXES),
+        *(
+            a + suffix
+            for a in AXES
+            for suffix in ("_error_pp", "_fixed_error_pp", "_geometry_delta_pp")
+        ),
     ):
         vals = [abs(r[key]) for r in rows if key in r]
         result[key] = {

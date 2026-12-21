@@ -210,7 +210,7 @@ export default function AnalysisWorkspace({ ready, aiAvailable, checking, connec
                         onFile={(file) => selectFile(slot, file)} onRotate={(rotate) => updatePhoto(slot, { rotate })} />)}
                   </div>
                 </div>
-                <p className="upload-format-note">JPG / JPEG, PNG, TIF / TIFF, HEIC / HEIF · Up to 15 MiB and 24 MP per photo.</p>
+                <p className="upload-format-note">JPG / JPEG, PNG, WebP, TIF / TIFF, HEIC / HEIF · Up to 15 MiB and 24 MP per photo.</p>
                 {error && <p role="alert" className="error upload-error">{error}</p>}
               </section>
             </div>

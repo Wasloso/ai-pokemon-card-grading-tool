@@ -131,7 +131,7 @@ export interface PairedAnalysisResponse {
 }
 
 export const MAX_IMAGE_BYTES = 15 * 1024 * 1024
-export const ACCEPTED_IMAGE_TYPES = 'image/jpeg,image/png,image/tiff,image/heic,image/heif,.jpg,.jpeg,.png,.tif,.tiff,.heic,.heif'
+export const ACCEPTED_IMAGE_TYPES = 'image/jpeg,image/webp,.webp,image/png,image/tiff,image/heic,image/heif,.jpg,.jpeg,.png,.tif,.tiff,.heic,.heif'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 function isNumber(value: unknown, min: number, max: number): value is number {

@@ -505,6 +505,164 @@ def _refine_native_outline(image: np.ndarray, points: np.ndarray, radius: int, *
     return _fit_gradient_outline(roi, points - origin, radius=radius, back=back, tight=tight) + origin
 
 
+def _colour_outline(image: np.ndarray, points: np.ndarray, back: bool) -> np.ndarray:
+    # Fit the half-height of the local chroma step. Edge highlights on the
+    # transparent holder can be much brighter than the actual printed edge.
+    lines = []
+    t = np.linspace(0.13, 0.87, 120, dtype=np.float32)
+    for a, b in zip(points, np.roll(points, -1, axis=0), strict=True):
+        edge = b - a
+        normal = np.array([-edge[1], edge[0]]) / np.linalg.norm(edge)
+        radius = int(np.clip(np.linalg.norm(edge) * 0.018, 6, 32))
+        offsets = np.arange(-radius, radius+1, dtype=np.float32)
+        grid = a + t[:, None, None] * edge + offsets[None, :, None] * normal
+        pixels = cv2.remap(image, grid[..., 0], grid[..., 1], cv2.INTER_LINEAR).astype(np.float32)
+        signal = (pixels[:, :, 2] - pixels[:, :, 0]) * (1 if back else -1)
+        low = np.median(signal[:, :4], axis=1)
+        high = np.median(signal[:, -4:], axis=1)
+        above = signal > ((low + high) / 2)[:, None]
+        crossings = ~above[:, :-1] & above[:, 1:]
+        ok = (high - low > 22) & (crossings.sum(axis=1) == 1)
+        if ok.sum() < 70:
+            return points
+        indices = crossings.argmax(axis=1)
+        pos = offsets[indices] + 0.5
+        for _ in range(3):
+            slope, intercept = np.polyfit(t[ok], pos[ok], 1)
+            ok &= np.abs(pos - (slope * t + intercept)) <= 2.5
+            if ok.sum() < 60 or np.ptp(t[ok]) < 0.45:
+                return points
+        lines.append((a + intercept * normal, edge + slope * normal))
+    result = []
+    for i, (a, v) in enumerate(lines):
+        b, w = lines[i-1]
+        try:
+            k = np.linalg.solve(np.column_stack([v, -w]), b-a)[0]
+        except np.linalg.LinAlgError:
+            return points
+        result.append(a + k*v)
+    fitted = np.float32(result)
+    if not cv2.isContourConvex(fitted) or np.max(np.linalg.norm(fitted-points, axis=1)) > 32:
+        return points
+    return fitted
+
+
+def _labelled_frame(small: np.ndarray, back: bool) -> np.ndarray | None:
+    # A stand or reflections may break the case contour. Check for a separate
+    # bright label in card coordinates, without reading its grade.
+    from card_grader.card_layout import border_mask
+    from card_grader.centering import measure_centering, measure_front_centering
+
+    mask = border_mask(small, "blue" if back else "yellow").astype(np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    for c in sorted(contours, key=cv2.contourArea, reverse=True)[:4]:
+        if not 0.08 < cv2.contourArea(c) / mask.size < 0.65:
+            continue
+        hull = cv2.convexHull(c)
+        approx = cv2.approxPolyDP(hull, 0.025 * cv2.arcLength(hull, True), True)
+        if len(approx) != 4:
+            continue
+        try:
+            q = order_corners(approx.reshape(4, 2))
+        except ValueError:
+            continue
+        fitted = _fit_contour_sides(c, q)
+        if fitted is None:
+            continue
+        lengths = np.linalg.norm(np.roll(fitted, -1, axis=0) - fitted, axis=1)
+        if not 0.64 < (lengths[0] + lengths[2]) / (lengths[1] + lengths[3]) < 0.8:
+            continue
+        for rotation in (0, 2):
+            target = np.float32([[30, 180], [345, 180], [345, 620], [30, 620]])
+            matrix = cv2.getPerspectiveTransform(np.roll(fitted, rotation, axis=0), target)
+            strip = cv2.warpPerspective(small, matrix, (375, 160))
+            bright = (cv2.cvtColor(strip, cv2.COLOR_RGB2GRAY) > 168).astype(np.uint8)
+            bright = cv2.morphologyEx(bright, cv2.MORPH_OPEN, np.ones((6, 6), np.uint8))
+            bright = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, np.ones((13, 17), np.uint8))
+            labels, _ = cv2.findContours(bright, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            for label in labels:
+                x, y, w, h = cv2.boundingRect(label)
+                if (165 < w < 370 and 35 < h < 115 and 0 < y and y+h < 158
+                        and abs(x+w/2-187) < 70 and cv2.contourArea(label) > w*h*0.68):
+                    card, _ = rectify_card(small, fitted)
+                    result = measure_centering(card) if back else measure_front_centering(card)
+                    if result["status"] == "measured":
+                        return fitted
+    return None
+
+
+def _slab_card(edges: np.ndarray, small: np.ndarray, back: bool) -> np.ndarray | None:
+    """Require a tall case, separate label, and a supported printed card frame."""
+    from card_grader.centering import measure_centering, measure_front_centering
+
+    contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+    quads = []
+    for c in sorted(contours, key=cv2.contourArea, reverse=True)[:32]:
+        area = cv2.contourArea(c)
+        if area < 0.016 * edges.size:
+            break
+        hull = cv2.convexHull(c)
+        if area < 0.87 * cv2.contourArea(hull):
+            continue
+        approx = cv2.approxPolyDP(hull, 0.022 * cv2.arcLength(hull, True), True)
+        if len(approx) != 4:
+            continue
+        try:
+            q = order_corners(approx.reshape(4, 2))
+        except ValueError:
+            continue
+        if not any(np.max(np.linalg.norm(q - old, axis=1)) < 4 for old, _ in quads):
+            quads.append((q, c))
+
+    unit = np.float32([[0, 0], [1, 0], [1, 1], [0, 1]])
+    suspected = False
+    for outer, _ in quads:
+        if cv2.contourArea(outer) < edges.size * 0.18:
+            continue
+        lengths = np.linalg.norm(np.roll(outer, -1, axis=0) - outer, axis=1)
+        ratio = (lengths[0] + lengths[2]) / (lengths[1] + lengths[3])
+        if not 0.52 < ratio < 0.675:
+            continue
+        transform = cv2.getPerspectiveTransform(outer, unit)
+        for flipped in (False, True):
+            labels, cards = [], []
+            for q, contour in quads:
+                coords = cv2.perspectiveTransform(q[None], transform)[0]
+                if flipped:
+                    coords = 1 - coords
+                x, y = coords.mean(axis=0)
+                w, h = np.ptp(coords, axis=0)
+                if abs(x - 0.5) > 0.07 or coords.min() < 0.005 or coords.max() > 0.995:
+                    continue
+                if 0.55 < w < 0.98 and 0.055 < h < 0.23 and 0.04 < y < 0.2:
+                    labels.append(coords[:, 1].max())
+                if (0.66 < w < 0.94 and 0.55 < h < 0.78 and 0.54 < y < 0.67
+                        and 0.64 < ratio * w / h < 0.79):
+                    cards.append((q, contour, coords[:, 1].min()))
+            if not labels:
+                continue
+            suspected = True
+            for q, contour, top in cards:
+                if min(labels) >= top:
+                    continue
+                fitted = _fit_contour_sides(contour, q)
+                if fitted is None:
+                    continue
+                card, _ = rectify_card(small, fitted)
+                result = measure_centering(card) if back else measure_front_centering(card)
+                if result["status"] == "measured" and all(
+                    12 <= s["margin_px"] <= 60 for s in result["sides"].values()
+                ):
+                    return fitted
+    if suspected:
+        raise CardOutlineNotFoundError(
+            "Possible slab detected. Cannot verify the card frame. "
+            "Crop the photo around the card, leaving a narrow margin."
+        )
+    return None
+
+
 # Return the best provisional outline for a single, fully visible card
 def detect_card_corners(image: np.ndarray, *, back: bool = False, adaptive: bool = True, diagnostics: dict | None = None) -> np.ndarray:
     if (image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8):
@@ -547,7 +705,22 @@ def detect_card_corners(image: np.ndarray, *, back: bool = False, adaptive: bool
         return _refine_native_outline(image, best, radius, back=back)
 
     tight_candidates = []
-    for edges in _edge_maps(lab):
+    for index, edges in enumerate(_edge_maps(lab)):
+        if index == 0:
+            inside = _labelled_frame(small, back)
+            colour_frame = inside is not None
+            if inside is None:
+                inside = _slab_card(edges, small, back)
+            if inside is not None:
+                native = (inside + 0.5) * factors - 0.5
+                radius = int(np.clip(np.ceil(6 * max(factors)), 9, 22))
+                if diagnostics is not None:
+                    diagnostics["path"] = "slab_nested"
+                if colour_frame:
+                    fitted = _colour_outline(image, native, back)
+                    if fitted is not native:
+                        return fitted
+                return _refine_native_outline(image, native, radius, back=back, tight=True)
         candidates.extend(_find_candidates(edges, score_image))
         tight_candidates.extend(_find_candidates(edges, lab, min_area=0.85, max_area=0.98, tight=True))
 

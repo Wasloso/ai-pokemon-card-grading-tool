@@ -84,7 +84,15 @@ def _measure_side(image: np.ndarray, a: np.ndarray, b: np.ndarray,
         ):
             continue
 
-        samples = np.column_stack((t[good] * length, offsets[peaks[good]]))
+        # Interpolate each contrast peak independently. Flat peaks carry no
+        # subpixel information, so retain their original location.
+        rows = np.arange(len(t))
+        lo, mid, hi = (contrast[rows, peaks + d] for d in (-1, 0, 1))
+        curvature = 2 * mid - lo - hi
+        shift = np.divide(0.5 * (hi - lo), curvature, out=np.zeros_like(mid),
+                          where=(curvature > 1e-5) & (mid >= lo) & (mid >= hi))
+        positions = offsets[peaks] + np.clip(shift, -0.5, 0.5)
+        samples = np.column_stack((t[good] * length, positions[good]))
         vx, vy, x, y = cv2.fitLine(
             samples.astype(np.float32), cv2.DIST_HUBER, 0, 0.01, 0.01
         ).ravel()
@@ -279,7 +287,19 @@ def measure_borders(
     horizontal = ratio("left", "right")
     vertical = ratio("top", "bottom")
 
+    reasons = []
+    for name, side in sides.items():
+        if side.get("reason") == "ambiguous_inner_edge":
+            reasons.append(f"{name}_ambiguous_edge")
+        if side["status"] != "measured":
+            continue
+        if abs(side.get("skew_px", 0)) > 6 or side.get("median_fit_residual_px", 0) > 1.25:
+            reasons.append(f"{name}_unstable_fit")
+        if side.get("coverage", 1) < 0.75:
+            reasons.append(f"{name}_limited_support")
+
     return {
+        **({"review_reasons": reasons, "provisional": True} if reasons else {}),
         "method": method,
         "status": "measured" if horizontal is not None and vertical is not None else (
             "partial" if horizontal is not None or vertical is not None else "unavailable"

@@ -115,6 +115,33 @@ def measure_front_centering(image: np.ndarray, *, recover_weak: bool = True) -> 
         ),
     )
 
+    # Wide printed borders are accepted only if we can trace the border
+    # colour continuously and all four sides agree on a complete frame.
+    if result["status"] != "measured" and all(
+        s.get("reason") != "ambiguous_inner_edge" for s in result["sides"].values()
+    ):
+        def wide_check(rgb, peaks):
+            valid = _front_candidate_check(rgb, peaks, layout)
+            indices = np.arange(rgb.shape[1])[None, :]
+            band = indices < peaks[:, None] - 4
+            support = (border_mask(rgb, layout) & band).sum(axis=1)
+            return valid & (support >= 0.9 * band.sum(axis=1))
+
+        wide = measure_borders(
+            image, profile=replace(profile, max_margin=56, min_coverage=0.8,
+                                   recover_weak_edges=False),
+            method=result["method"], candidate_check=wide_check,
+        )
+        if wide["status"] == "measured" and all(
+            (profile.max_margin < wide["sides"][name]["margin_px"] <= 55
+             if old["status"] != "measured"
+             else abs(old["margin_px"] - wide["sides"][name]["margin_px"]) < 1)
+            for name, old in result["sides"].items()
+        ):
+            result = wide
+            result["provisional"] = True
+            result.setdefault("review_reasons", []).append("extended_front_border")
+
     result["layout"] = layout
 
     if any(
