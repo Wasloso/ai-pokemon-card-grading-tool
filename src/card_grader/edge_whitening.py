@@ -112,7 +112,7 @@ def detect_edge_whitening(
     height: int = 880,
     size: int = 100,
     segment_length: float = 80.0,
-    version: EdgeWhiteningVersion = "v1",
+    version: EdgeWhiteningVersion = "v1", slab: bool = False,
 ) -> WhiteningResult:
     if version not in ("v1", "v2"):
         raise ValueError("Unsupported edge whitening version")
@@ -178,8 +178,8 @@ def detect_edge_whitening(
                  for kind in ("roi", "card", "analysis", "reference", "boundary")]
         segment = DamageRegion(crop, *masks)
         # Delay component filtering until the masks of all segments are joined.
-        result = detect_corner_whitening(segment, layout=layout, min_component_area=1)
-        keys = ("status", "reason", "analysis_pixels", "reference_pixels",
+        result = detect_corner_whitening(segment, layout=layout, min_component_area=1, slab=slab)
+        keys = ("status", "reason", "slab_reference_recovered", "analysis_pixels", "reference_pixels",
                 "reference_lightness", "reference_saturation", "min_lightness_increase",
                 "min_saturation_drop", f"{layout}_reference_fraction")
         entry.update({key: result.metrics[key] for key in keys if key in result.metrics})
@@ -232,6 +232,8 @@ def detect_edge_whitening(
     coverage = evaluated / area if area else 0.0
     status = "unavailable" if not evaluated else "measured" if evaluated == area else "partial"
     reasons = ["edge_detector_not_validated"]
+    if any(segment.get("slab_reference_recovered") for segment in segments):
+        reasons.append("slab_low_saturation_reference")
     if region.boundary_fit is not None and region.boundary_fit["status"] != "fitted":
         reasons.append("card_boundary_fit_unverified")
     if geometry_status != "supported":

@@ -592,6 +592,225 @@ def _labelled_frame(small: np.ndarray, back: bool) -> np.ndarray | None:
     return None
 
 
+def _faint_back(image, points):
+    if np.any(points < 0) or np.any(points > np.array(image.shape[1::-1]) - 1):
+        return False
+    card, _ = rectify_card(image, points, width=126, height=176)
+    return np.median(cv2.cvtColor(card[1:5, 25:100], cv2.COLOR_RGB2HSV)[:, :, 1]) < 45
+
+
+def _align_slab_frame(image, points, back, *, neutral=False, wide=False):
+    # Refit each colour transition independently. A bright rail can move
+    # one endpoint far enough that a single threshold no longer crosses it.
+    t = np.linspace(0.12, 0.88, 100, dtype=np.float32)
+    width = np.linalg.norm(points[1] - points[0])
+    radius = int(np.clip((0.105 if wide else 0.055) * width, 8, 100 if wide else 70))
+    offsets = np.arange(-radius, radius + 1, dtype=np.float32)
+    lines = []
+    accepted = 0
+    for a, b in zip(points, np.roll(points, -1, axis=0), strict=True):
+        edge = b - a
+        normal = np.array([-edge[1], edge[0]]) / np.linalg.norm(edge)
+        grid = a + t[:, None, None] * edge + offsets[None, :, None] * normal
+        pixels = cv2.remap(image, grid[..., 0], grid[..., 1], cv2.INTER_LINEAR).astype(
+            np.float32
+        )
+        signal = (pixels[..., 2] - pixels[..., 0]) * (1 if back else -1)
+        if neutral:
+            signal = pixels.mean(axis=2)
+        signal = cv2.GaussianBlur(signal, (5, 1), 1)
+        gain = signal[:, 4:] - signal[:, :-4]
+        score = gain * np.exp(-0.65 * (offsets[2:-2] / radius) ** 2)
+        peaks = score.argmax(axis=1)
+        pos = offsets[peaks + 2]
+        ok = (gain[np.arange(len(t)), peaks] > (6 if wide else 8 if back else 12)) & (
+            signal[np.arange(len(t)), peaks + 4] > (3 if back else 12)
+        )
+        fallback = (a, edge)
+        if ok.sum() >= (45 if wide else 55):
+            # Robust initial slope from widely separated samples.
+            dx = t[:, None] - t
+            valid = (dx > 0.25) & ok[:, None] & ok
+            if valid.any():
+                slope = np.median((pos[:, None] - pos)[valid] / dx[valid])
+                intercept = np.median((pos - t * slope)[ok])
+                ok &= np.abs(pos - t * slope - intercept) <= max(2.0, width * 0.004)
+                if ok.sum() >= (40 if wide else 48) and np.ptp(t[ok]) > 0.45:
+                    slope, intercept = np.polyfit(t[ok], pos[ok], 1)
+                    if max(abs(intercept), abs(intercept + slope)) <= radius * 1.35:
+                        fallback = (a + intercept * normal, edge + slope * normal)
+                        accepted += 1
+        lines.append(fallback)
+    if accepted < 3:
+        return points
+    result = []
+    for i, (a, v) in enumerate(lines):
+        b, w = lines[i - 1]
+        try:
+            k = np.linalg.solve(np.column_stack([v, -w]), b - a)[0]
+        except np.linalg.LinAlgError:
+            return points
+        result.append(a + k * v)
+    result = np.float32(result)
+    if (
+        not cv2.isContourConvex(result)
+        or np.any(result < 0)
+        or np.any(result >= image.shape[1::-1])
+        or np.max(np.linalg.norm(result - points, axis=1)) > 1.8 * radius
+    ):
+        return points
+    return result
+
+
+def _printed_slab_frame(small: np.ndarray, back: bool) -> np.ndarray | None:
+    """Locate a printed frame below a textured label, even on a dark slab."""
+    from card_grader.card_layout import border_mask
+
+    hsv = cv2.cvtColor(small, cv2.COLOR_RGB2HSV)
+    hue, sat, _ = cv2.split(hsv)
+    band = (hue >= 92) & (hue <= 151) if back else (hue >= 12) & (hue <= 40)
+    delta = small[:, :, 2].astype(np.int16) - small[:, :, 0]
+    masks = [band & (sat > t) for t in (65, 110, 35, 155)]
+    masks.extend((delta if back else -delta) > t for t in (30, 55, 16))
+    smooth = cv2.GaussianBlur(small, (5, 5), 0)
+    target = np.float32([[30, 180], [345, 180], [345, 620], [30, 620]])
+    seen = []
+    best = None
+    best_score = 0.0
+    for index in range(len(masks) + 4):
+        if index < len(masks):
+            mask = cv2.morphologyEx(
+                masks[index].astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)
+            )
+            kernel = 5
+        else:
+            low = (35, 12, 70, 35)[index - len(masks)]
+            mask = cv2.Canny(smooth, low, 2 * low)
+            kernel = 1 if index == len(masks) + 3 else 3
+        mask = cv2.morphologyEx(
+            mask, cv2.MORPH_CLOSE, np.ones((kernel, kernel), np.uint8)
+        )
+        contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+        for c in sorted(contours, key=cv2.contourArea, reverse=True)[:12]:
+            if not 0.06 < cv2.contourArea(c) / mask.size < 0.65:
+                continue
+            hull = cv2.convexHull(c)
+            approx = cv2.approxPolyDP(hull, cv2.arcLength(hull, True) * 0.025, True)
+            if len(approx) != 4:
+                continue
+            try:
+                points = order_corners(approx.reshape(4, 2))
+            except ValueError:
+                continue
+            q = _fit_contour_sides(c, points)
+            if q is None or any(np.max(np.abs(q - other)) < 2 for other in seen):
+                continue
+            seen.append(q)
+            lengths = np.linalg.norm(q - np.roll(q, 1, axis=0), axis=1)
+            ratio = sum(lengths[1::2]) / sum(lengths[::2])
+            if not 0.65 < ratio < 0.79:
+                continue
+            for rotation in (0, 2):
+                matrix = cv2.getPerspectiveTransform(
+                    np.roll(q, rotation, axis=0), target
+                )
+                image = cv2.warpPerspective(small, matrix, (375, 640))
+                gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+                label = cv2.Canny(gray[:160], 35, 90)
+                # Text across a separate label and a horizontal separator.
+                if (
+                    np.mean(label[45:123, 35:340] > 0) < 0.075
+                    or np.max(np.mean(label[115:159, 50:325] > 0, axis=1)) < 0.22
+                ):
+                    continue
+                # A nested plastic pocket has a label immediately above it
+                # and a second horizontal rail just inside its upper edge.
+                # Use its inset as a seed only, then require visible transitions.
+                if index >= len(masks) and 0.69 < ratio < 0.76:
+                    row_edges = np.mean(cv2.Canny(gray, 35, 90)[:, 50:325] > 0, axis=1)
+                    if (
+                        row_edges[146:158].max() > 0.43
+                        and row_edges[181:194].max() > 0.32
+                        and np.mean(label[75:142, 35:340] > 0) > 0.085
+                    ):
+                        inset = np.float32(
+                            [[44, 199], [331, 199], [331, 603], [44, 603]]
+                        )
+                        seed = cv2.perspectiveTransform(
+                            inset[None], np.linalg.inv(matrix)
+                        )[0]
+                        seed = np.roll(seed, rotation, axis=0)
+                        refined = _align_slab_frame(small, seed, back, neutral=not back)
+                        if refined is not seed and best_score < 0.62:
+                            best, best_score = refined, 0.62
+
+                def strips(arr, offset):
+                    return (
+                        arr[180 + offset : 186 + offset, 75:300],
+                        arr[614 - offset : 620 - offset, 75:300],
+                        arr[245:555, 30 + offset : 36 + offset],
+                        arr[245:555, 339 - offset : 345 - offset],
+                    )
+
+                colour = border_mask(image, "blue" if back else "yellow")
+                inside = [s.mean() for s in strips(colour, 3)]
+                outside = [s.mean() for s in strips(colour, -10)]
+                coverage = np.mean(inside)
+                contrast = coverage - np.mean(outside)
+                chroma = image[:, :, 2].astype(np.float32) - image[:, :, 0]
+                if not back:
+                    chroma = -chroma
+                gain = np.array(
+                    [
+                        np.median(x) - np.median(y)
+                        for x, y in zip(
+                            strips(chroma, 3), strips(chroma, -10), strict=True
+                        )
+                    ]
+                )
+                if (
+                    coverage > 0.54
+                    and min(inside) > 0.12
+                    and (contrast > 0.24 or np.median(gain) > 18)
+                ):
+                    score = coverage + max(
+                        contrast, min(float(np.median(gain)) / 85, 1.0)
+                    )
+                elif (
+                    back and coverage > 0.60 and np.median(gain) > 6 and contrast > 0.10
+                ):
+                    score = 0.5
+                elif not back:
+                    silver = border_mask(image, "silver")
+                    support = np.mean([s.mean() for s in strips(silver, 3)])
+                    step = [
+                        np.median(x) - np.median(y)
+                        for x, y in zip(strips(gray, 3), strips(gray, -10), strict=True)
+                    ]
+                    if support + coverage >= 0.58 and np.median(step) >= 20:
+                        score = 0.5 + support * 0.5 + coverage * 0.5
+                    elif (
+                        index >= len(masks)
+                        and np.median(step) > 5
+                        and np.mean(label[45:123, 35:340] > 0) > 0.115
+                        and np.max(np.mean(label[115:159, 50:325] > 0, axis=1)) > 0.29
+                        and 0.69 < ratio < 0.745
+                    ):
+                        score = 0.45
+                    else:
+                        continue
+                else:
+                    continue
+                score -= 3 * abs(ratio - CARD_RATIO)
+                if np.any(q < 0) or np.any(q >= small.shape[1::-1]):
+                    continue
+                if score > best_score:
+                    best_score, best = score, q
+                if score > 1.8:
+                    return q
+    return best
+
+
 def _slab_card(edges: np.ndarray, small: np.ndarray, back: bool) -> np.ndarray | None:
     """Require a tall case, separate label, and a supported printed card frame."""
     from card_grader.centering import measure_centering, measure_front_centering
@@ -708,6 +927,9 @@ def detect_card_corners(image: np.ndarray, *, back: bool = False, adaptive: bool
     for index, edges in enumerate(_edge_maps(lab)):
         if index == 0:
             inside = _labelled_frame(small, back)
+            extra = inside is None
+            if extra:
+                inside = _printed_slab_frame(small, back)
             colour_frame = inside is not None
             if inside is None:
                 inside = _slab_card(edges, small, back)
@@ -716,6 +938,20 @@ def detect_card_corners(image: np.ndarray, *, back: bool = False, adaptive: bool
                 radius = int(np.clip(np.ceil(6 * max(factors)), 9, 22))
                 if diagnostics is not None:
                     diagnostics["path"] = "slab_nested"
+                if colour_frame and extra:
+                    if back:
+                        # If one side follows a holder rail, start again at
+                        # preview scale and validate the lines on native pixels.
+                        spans = np.linalg.norm(np.roll(inside, -1, axis=0) - inside, axis=1)
+                        if abs(spans[1] - spans[3]) > .055 * max(spans[1], spans[3]) or _faint_back(small, inside):
+                            seed = _align_slab_frame(small, inside, True, wide=True)
+                            if seed is not inside:
+                                native = (seed + .5) * factors - .5
+                    aligned = _align_slab_frame(image, native, back)
+                    if aligned is native and not back:
+                        aligned = _align_slab_frame(image, native, back, neutral=True)
+                    if aligned is not native:
+                        return aligned
                 if colour_frame:
                     fitted = _colour_outline(image, native, back)
                     if fitted is not native:

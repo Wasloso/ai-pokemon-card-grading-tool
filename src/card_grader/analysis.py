@@ -39,7 +39,7 @@ class WearAnalysisError(RuntimeError):
 class WearPredictor(Protocol):
     def predict(self, regions, *, geometry_status: str) -> dict: ...
 
-def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_status, output, version):
+def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_status, output, version, slab=False):
     report = {
         "method": f"local_edge_whitening_{version}",
         "reference_layout": layout,
@@ -74,7 +74,7 @@ def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_stat
 
     for name, region in regions.items():
         result = detect_edge_whitening(region, matrix, name, layout=layout,
-            geometry_status=geometry_status, segment_length=report["segment_length"], version=version,
+            geometry_status=geometry_status, segment_length=report["segment_length"], version=version, slab=slab,
         )
 
         entry = dict(result.metrics)
@@ -236,6 +236,27 @@ def analyze_card(
     else:
         regions = extract_corner_regions(image, matrix)
 
+    slab = detection["path"] == "slab_nested" or (
+        preview_corners is not None and previous.get("capture_type") == "slab"
+    )
+    # When a sleeve desaturates a printed yellow border, recover layout
+    # evidence only from consistent hue on at least three complete sides.
+    layout_assessment = classify_layout(rectified, side)
+    front_image = rectified
+    if slab and side == "front" and layout_assessment["candidate"] in (None, "yellow"):
+        hsv = cv2.cvtColor(rectified, cv2.COLOR_RGB2HSV)
+        hue, sat, value = cv2.split(hsv)
+        faded = (hue >= 17) & (hue <= 35) & (sat >= 75) & (sat < 115) & (value >= 100)
+        strips = (faded[4:13,114:516], faded[158:722,-13:-4],
+                  faded[-13:-4,114:516], faded[158:722,4:13])
+        if sum(part.mean() > .015 for part in strips) >= 2:
+            hsv[:, :, 1][faded] = 120
+            candidate = cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)
+            recovered = classify_layout(candidate, side)
+            if recovered["candidate"] == "yellow":
+                recovered["method"] = "slab_yellow_hue_recovery"
+                layout_assessment = recovered
+                front_image = candidate
     centering = {
         "status": ("unsupported_layout" if side == "front" else "not_requested"),
         "horizontal": None, "vertical": None
@@ -245,7 +266,7 @@ def analyze_card(
         centering = (
             measure_centering(rectified)
             if side == "back"
-            else measure_front_centering(rectified)
+            else measure_front_centering(front_image)
         )
 
         centering["outer_edge_status"] = edge_quality["status"]
@@ -256,14 +277,9 @@ def analyze_card(
                 or edge_quality["status"] != "supported"
             )
 
-    slab = detection["path"] == "slab_nested" or (
-        preview_corners is not None and previous.get("capture_type") == "slab"
-    )
     if slab and centering["status"] in {"measured", "partial"}:
         centering["provisional"] = True
         centering.setdefault("review_reasons", []).append("slab_frame_requires_review")
-
-    layout_assessment = classify_layout(rectified, side)
 
     show_centering = side == "back" or (
         side == "front"
@@ -413,7 +429,7 @@ def analyze_card(
             output_dir.mkdir()
 
             for name, region in damage_regions.items():
-                result = detect_corner_whitening(region, layout=layout, version=corner_whitening_version)
+                result = detect_corner_whitening(region, layout=layout, version=corner_whitening_version, slab=slab)
 
                 entry = dict(result.metrics)
 
@@ -460,7 +476,7 @@ def analyze_card(
             side,
             edge_quality["status"],
             output,
-            edge_whitening_version,
+            edge_whitening_version, slab=slab,
         )
 
     if corner_wear is not None:

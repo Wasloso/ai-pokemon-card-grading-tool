@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import Literal
 
@@ -207,7 +207,7 @@ def _sensitive_candidates(
 
 def detect_corner_whitening(
     region: DamageRegion, *, layout: str = "blue", min_component_area: int | None = None,
-    version: CornerWhiteningVersion = "v1",
+    version: CornerWhiteningVersion = "v1", slab: bool = False,
 ) -> WhiteningResult:
     """Use V1 by default for legacy callers, including edge segments."""
     if version not in ("v1", "v2"):
@@ -250,6 +250,16 @@ def detect_corner_whitening(
 
     usable = reference & _reference_mask(hsv, profile)
     fraction = float(usable.sum() / ref_area)
+    recovered = False
+    if slab and fraction < .60 and layout in ("blue", "yellow"):
+        # Never borrow a reference from the artwork or another side.
+        relaxed = replace(profile, reference_min_saturation=75 if layout == "yellow" else 32,
+                          hue_range=(17,35) if layout == "yellow" else (98,135))
+        alternate = reference & _reference_mask(hsv, relaxed)
+        if alternate.sum() >= .75 * ref_area and _mad(hsv[..., 0][alternate].astype(float)) <= 5:
+            usable = alternate
+            fraction = float(usable.sum() / ref_area)
+            recovered = True
     if fraction < 0.60 or usable.sum() < 32:
         return unavailable(f"insufficient_{layout}_reference")
 
@@ -265,7 +275,7 @@ def detect_corner_whitening(
 
     if layout != "blue" and ref_l + delta_l > 100.0:
         return unavailable("insufficient_lightness_headroom")
-    if layout != "blue" and delta_s is not None and ref_s - delta_s < 0:
+    if (layout != "blue" or recovered) and delta_s is not None and ref_s - delta_s < 0:
         return unavailable("insufficient_saturation_headroom")
 
     raw = (
@@ -352,6 +362,10 @@ def detect_corner_whitening(
             metrics["review_reasons"] = reasons
             metrics["provisional"] = True
 
+    if recovered:
+        metrics["slab_reference_recovered"] = True
+        metrics["provisional"] = True
+        metrics.setdefault("review_reasons", []).append("slab_low_saturation_reference")
     # Keep the existing blue report schema, front results carry their profile
     if layout != "blue":
         metrics["reference_layout"] = layout
