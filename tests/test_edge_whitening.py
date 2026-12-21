@@ -142,12 +142,13 @@ def test_diagnostic_script(tmp_path):
     assert len(list(output.glob("*.png"))) == 12
 
 
-def test_v2_exterior_streak_and_independent_chip():
+@pytest.mark.parametrize("slab", [False, True])
+def test_v2_exterior_streak_and_independent_chip(slab):
     image = sample()
     image[:60] = 220
     image[60:62, 260:310] = 220
     image[66, 350:352] = 235
-    result = evaluate(image, version="v2")
+    result = evaluate(image, version="v2", slab=slab)
     assert result.metrics["reflection_excluded_pixels"] > 0
     assert result.metrics["candidate_pixels"] == 2
     assert sum(s["candidate_pixels"] for s in result.metrics["segments"]) == 2
@@ -184,3 +185,26 @@ def test_slab_yellow_shadow_needs_bright_desaturated_candidate():
     assert result.metrics["status"] == "measured"
     assert "slab_variable_lighting" in result.metrics["review_reasons"]
     assert result.metrics["candidate_pixels"] == 15
+
+
+def test_slab_v2_removes_continuous_rim_but_preserves_local_chip():
+    image = sample()
+    image[60:62, 80:710] = (135, 145, 165)
+    image[60:62, 300:304] = 245
+    regular = evaluate(image, version="v2")
+    legacy = evaluate(image, version="v1", slab=True)
+    result = evaluate(image, version="v2", slab=True)
+    assert legacy.mask.sum() > 400 and regular.mask.sum() > 400
+    assert result.mask.sum() == 8
+    assert result.metrics["slab_artifact_excluded_pixels"] > 400
+    assert "possible_slab_artifacts_excluded" in result.metrics["review_reasons"]
+    assert sum(s["candidate_pixels"] for s in result.metrics["segments"]) == 8
+    np.testing.assert_array_equal(result.evaluated_mask, regular.evaluated_mask)
+
+
+def test_slab_v2_preserves_broad_interior_wear():
+    image = sample()
+    image[66:70, 260:350] = 235
+    result = evaluate(image, version="v2", slab=True)
+    assert result.mask.sum() == 360
+    assert result.metrics["slab_artifact_excluded_pixels"] == 0

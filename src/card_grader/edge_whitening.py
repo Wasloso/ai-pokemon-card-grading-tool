@@ -11,7 +11,7 @@ from card_grader.whitening import (
     WHITENING_PROFILES,
     WhiteningResult,
     detect_corner_whitening,
-    _reflection_mask,
+    _filter_candidates,
     _reference_mask,
     _sensitive_candidates,
 )
@@ -204,10 +204,9 @@ def detect_edge_whitening(
             region, matrix, name, width, height, WHITENING_PROFILES[layout],
             s, indices, breaks, segments, measured, raw, baseline,
         )
-        rejected = _reflection_mask(region, baseline | expanded | micro)
-        baseline &= ~rejected
-        expanded &= ~rejected
-        micro &= ~rejected
+        baseline, expanded, micro, reflections, artifacts = _filter_candidates(
+            region, layout, slab, measured, baseline, expanded, micro,
+        )
         mask = baseline | expanded | micro
         _, _, final_stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
         selected = final_stats[1:, cv2.CC_STAT_AREA]
@@ -282,8 +281,12 @@ def detect_edge_whitening(
             micro_candidate_pixels=int(micro.sum()) if evaluated else None,
             micro_min_component_area=None if layout == "silver" else 2,
         )
-        metrics["reflection_excluded_pixels"] = int(rejected.sum())
-        if rejected.any():
+        if slab:
+            metrics["slab_artifact_excluded_pixels"] = artifacts
+            if artifacts:
+                reasons.append("possible_slab_artifacts_excluded")
+        metrics["reflection_excluded_pixels"] = reflections
+        if reflections:
             reasons.append("possible_exterior_reflection_excluded")
         if expanded.any() or micro.any():
             reasons.append("experimental_sensitive_candidates")

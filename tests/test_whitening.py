@@ -115,7 +115,8 @@ def test_cli_front_not_supported(tmp_path):
     assert not (out / 'whitening').exists()
 
 
-def test_pale_micro_chip_requires_multiple_pixels():
+@pytest.mark.parametrize("slab", [False, True])
+def test_pale_micro_chip_requires_multiple_pixels(slab):
     image, matrix = sample_card(background=0)
     region = extract_damage_regions(image, matrix)["top_left"]
     rgb = region.crop.image.copy()
@@ -124,7 +125,39 @@ def test_pale_micro_chip_requires_multiple_pixels():
     y, x = np.argwhere(inner & np.roll(inner, -1, axis=1))[50]
     rgb[y, x] = (186, 198, 215)
     region = replace(region, crop=replace(region.crop, image=rgb))
-    assert not detect_corner_whitening(region, version="v2").mask.any()
+    assert not detect_corner_whitening(region, version="v2", slab=slab).mask.any()
     rgb[y, x + 1] = rgb[y, x]
-    result = detect_corner_whitening(region, version="v2")
+    result = detect_corner_whitening(region, version="v2", slab=slab)
     assert result.metrics["micro_candidate_pixels"] == 2
+
+
+def test_slab_v2_keeps_compact_corner_chip_on_bright_rim():
+    image, matrix = sample_card(background=20)
+    region = extract_damage_regions(image, matrix)["top_left"]
+    rgb = region.crop.image.copy()
+    rim = region.boundary_mask & region.analysis_mask
+    rgb[rim] = (140, 155, 170)
+    y, x = np.where(rim)
+    chip = rim & (np.abs(np.indices(rim.shape)[1] - x.max() + 20) <= 1)
+    rgb[chip] = 240
+    region = replace(region, crop=replace(region.crop, image=rgb))
+    result = detect_corner_whitening(region, version="v2", slab=True)
+    assert chip.sum() >= 3
+    np.testing.assert_array_equal(result.mask, chip)
+    assert result.metrics["slab_artifact_excluded_pixels"] > 0
+
+
+def test_slab_v2_silver_foil_speckles_use_reference_tail():
+    image, matrix = sample_card(background=20)
+    region = extract_damage_regions(image, matrix)["top_left"]
+    rgb = region.crop.image.copy()
+    rgb[region.card_mask] = 135
+    y, x = np.indices(region.card_mask.shape)
+    flecks = (x % 10 < 2) & (y % 10 < 2) & region.card_mask
+    rgb[flecks] = 205
+    rgb[20:23, 80:83] = 250
+    region = replace(region, crop=replace(region.crop, image=rgb))
+    result = detect_corner_whitening(region, layout="silver", version="v2", slab=True)
+    assert result.metrics["slab_artifact_excluded_pixels"] > 0
+    assert result.mask[20:23, 80:83].all()
+    assert result.mask.sum() <= 16

@@ -121,6 +121,67 @@ def _reflection_mask(region, mask):
     return dubious[labels]
 
 
+def _slab_artifacts(region: DamageRegion, candidates: np.ndarray, layout: str,
+                    evaluated: np.ndarray) -> np.ndarray:
+    """Find edge halos and diffuse colour shifts in an assembled V2 mask."""
+    exterior = region.roi_mask & ~region.card_mask
+    if not candidates.any() or not exterior.any():
+        return np.zeros_like(candidates)
+
+    # Match pixels at similar depth, including around curved corners. Never
+    # compare against the holder or a neighbouring strip of the printed art.
+    distance = cv2.distanceTransform((~exterior).astype(np.uint8), cv2.DIST_L2, 3)
+    band = evaluated
+    scale = max(.5, float(np.percentile(distance[band], 95)) / 12)
+    depth = np.minimum(12, np.floor(distance / max(1., scale))).astype(np.int32)
+    rgb = region.crop.image
+    white = rgb.min(axis=2).astype(np.float32)
+    value = rgb.max(axis=2).astype(np.float32)
+    # A shift towards grey alone is weak evidence on a dark blue border.
+    # A white chip also raises the brightest channel relative to the print.
+    signal = white if layout != "blue" else .5 * (white + value)
+    radius = max(8, min(max(band.shape), round(18 * scale)))
+    contrast = np.zeros_like(signal)
+    supported = np.zeros_like(band)
+    for level in np.unique(depth[candidates]):
+        ring = band & (depth == level)
+        avg, noise, support = _local_stats(signal, ring, radius)
+        contrast[ring] = (signal - avg - noise)[ring]
+        supported[ring] = (support[ring] * (2 * radius + 1)**2 >= 6)
+
+    # Keep local peaks with neutral cores, plus very bright chips extending
+    # well inside the card even when they fill the comparison window.
+    neutral = white >= .70 * value
+    peak = neutral & (contrast >= 18)
+    # A faint interior chip may have only a few pixels of evidence.
+    # Do not impose the full rim contrast requirement away from the edge.
+    peak |= ~region.boundary_mask & (white >= .85 * value) & (contrast >= 10)
+    deep = ~region.boundary_mask & (white >= 180) & (white >= .85 * value)
+    seeds = candidates & (peak | deep | ~supported)
+    if layout == "silver" and region.reference_mask.any() and np.array_equal(band, region.analysis_mask):
+        # Foil speckles also occur in the intact reference strip. Require
+        # evidence above its bright tail only on textured silver borders.
+        median, high = np.percentile(white[region.reference_mask], [50, 99])
+        if high - median >= 25:
+            seeds &= (white >= min(250., high + 15)) | ~supported
+    adjacent = cv2.dilate(seeds.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    retained = seeds | (candidates & adjacent & (contrast >= 6))
+    return candidates & ~_components(retained, 2)
+
+
+def _filter_candidates(region, layout, slab, evaluated, base, expansion, micro):
+    """Filter once after assembly so segment seams cannot split a chip."""
+    candidates = base | expansion | micro
+    reflections = _reflection_mask(region, candidates)
+    excluded = reflections
+    if slab:
+        artifacts = _slab_artifacts(region, candidates & ~reflections, layout, evaluated)
+        excluded = reflections | artifacts
+    keep = ~excluded
+    return (base & keep, expansion & keep, micro & keep, int(reflections.sum()),
+            int(artifacts.sum()) if slab else 0)
+
+
 def _sensitive_candidates(
     region: DamageRegion, profile: WhiteningProfile, lightness: np.ndarray,
     saturation: np.ndarray, usable: np.ndarray, raw: np.ndarray, base: np.ndarray,
@@ -338,10 +399,9 @@ def detect_corner_whitening(
             region, profile, lightness, saturation, usable, raw, base,
             min_component_area,
         )
-        rejected = _reflection_mask(region, base | expansion | micro)
-        base &= ~rejected
-        expansion &= ~rejected
-        micro &= ~rejected
+        base, expansion, micro, reflections, artifacts = _filter_candidates(
+            region, layout, slab, analysis, base, expansion, micro,
+        )
         mask = base | expansion | micro
         _, _, final_stats, _ = cv2.connectedComponentsWithStats(
             mask.astype(np.uint8), connectivity=8
@@ -383,8 +443,12 @@ def detect_corner_whitening(
             micro_candidate_pixels=int(micro.sum()),
         )
         reasons = []
-        metrics["reflection_excluded_pixels"] = int(rejected.sum())
-        if rejected.any():
+        if slab:
+            metrics["slab_artifact_excluded_pixels"] = artifacts
+            if artifacts:
+                reasons.append("possible_slab_artifacts_excluded")
+        metrics["reflection_excluded_pixels"] = reflections
+        if reflections:
             reasons.append("possible_exterior_reflection_excluded")
         if expansion.any() or micro.any():
             reasons.append("experimental_sensitive_candidates")
