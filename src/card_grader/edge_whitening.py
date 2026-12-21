@@ -179,7 +179,7 @@ def detect_edge_whitening(
         segment = DamageRegion(crop, *masks)
         # Delay component filtering until the masks of all segments are joined.
         result = detect_corner_whitening(segment, layout=layout, min_component_area=1, slab=slab)
-        keys = ("status", "reason", "slab_reference_recovered", "analysis_pixels", "reference_pixels",
+        keys = ("status", "reason", "slab_reference_recovered", "slab_lighting_recovered", "analysis_pixels", "reference_pixels",
                 "reference_lightness", "reference_saturation", "min_lightness_increase",
                 "min_saturation_drop", f"{layout}_reference_fraction")
         entry.update({key: result.metrics[key] for key in keys if key in result.metrics})
@@ -234,6 +234,8 @@ def detect_edge_whitening(
     reasons = ["edge_detector_not_validated"]
     if any(segment.get("slab_reference_recovered") for segment in segments):
         reasons.append("slab_low_saturation_reference")
+    if any(segment.get("slab_lighting_recovered") for segment in segments):
+        reasons.append("slab_variable_lighting")
     if region.boundary_fit is not None and region.boundary_fit["status"] != "fitted":
         reasons.append("card_boundary_fit_unverified")
     if geometry_status != "supported":

@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 
 from dataclasses import replace
-from card_grader.border_measurement import BorderProfile, measure_borders
+from card_grader.border_measurement import BorderProfile, measure_borders, summarize_borders
 from card_grader.card_layout import border_mask, classify_layout
 
 BACK_PROFILE = BorderProfile(
@@ -170,6 +170,66 @@ def measure_centering(image: np.ndarray) -> dict:
         side_check=_back_side_supported,
         rejection_reason="blue_border_not_supported",
     )
+
+def recover_slab_centering(image: np.ndarray, result: dict, layout: str | None) -> dict:
+    """Retry missing lines on the original, unenhanced slab image."""
+    if (result["status"] not in {"partial", "unavailable"}
+            or layout not in {"yellow", "silver"} or not result.get("sides")):
+        return result
+
+    def first_transition(rgb, peaks):
+        # Trace the border colour up to the transition, excluding its blur.
+        hue, sat, value = cv2.split(cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV))
+        band = np.arange(rgb.shape[1])[None, :] < peaks[:, None] - 3
+        if layout == "yellow":
+            mask = (hue >= 15) & (hue <= 35) & (sat >= 30) & (value >= 90)
+        else:
+            mask = (sat <= 30) & (value >= 110)
+        continuous = (mask & band).sum(axis=1) >= .9 * band.sum(axis=1)
+        if layout == "silver":
+            # A reflection within a neutral border is not an artwork edge.
+            rows = np.arange(len(peaks))[:, None]
+            after = sat[rows, peaks[:, None] + np.arange(3, 7)]
+            if np.mean(np.median(after, axis=1) > 30) < .60:
+                return np.zeros_like(continuous)
+
+        # Ignore later print/text peaks even if they have higher contrast.
+        lab = cv2.cvtColor(rgb.astype(np.float32) / 255, cv2.COLOR_RGB2LAB)
+        strength = np.median(np.linalg.norm(lab[:, 4:] - lab[:, :-4], axis=2), axis=0)
+        threshold = max(6.0, 2 * np.median(strength[2:10]))
+        onset = np.flatnonzero(strength[10:] >= threshold)
+        if not onset.size:
+            return np.zeros_like(continuous)
+        # Difference spans four pixels, starting ten samples into the strip.
+        first = 10 + onset[0] + 2
+        return continuous & (peaks >= first - 2) & (peaks <= first + 6)
+
+    trial = measure_borders(
+        image, profile=BorderProfile(min_coverage=.75, min_contrast=3,
+                                    min_coherence=.25, max_margin=45, narrow_peaks=True),
+        method=result["method"], candidate_check=first_transition,
+    )
+    sides = dict(result["sides"])
+    recovered = False
+    for name, old in sides.items():
+        new = trial["sides"][name]
+        if old["status"] == "measured" or new["status"] != "measured":
+            continue
+        if old.get("reason") == "ambiguous_inner_edge" and layout != "silver":
+            continue
+        if new["median_fit_residual_px"] > 1 or abs(new["skew_px"]) > 6:
+            continue
+        sides[name] = dict(new, measurement_source="slab_first_transition",
+                           initial_reason=old.get("reason"))
+        recovered = True
+    if not recovered:
+        return result
+
+    updated = summarize_borders(sides, result["method"])
+    updated["provisional"] = True
+    updated.setdefault("review_reasons", []).append("slab_inner_edge_recovery")
+    return {**result, **updated}
+
 
 def draw_centering(image: np.ndarray, result: dict, *, padding: int = 0) -> np.ndarray:
     overlay = image.copy()

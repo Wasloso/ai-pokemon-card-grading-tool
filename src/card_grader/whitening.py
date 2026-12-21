@@ -253,13 +253,19 @@ def detect_corner_whitening(
     recovered = False
     if slab and fraction < .60 and layout in ("blue", "yellow"):
         # Never borrow a reference from the artwork or another side.
-        relaxed = replace(profile, reference_min_saturation=75 if layout == "yellow" else 32,
-                          hue_range=(17,35) if layout == "yellow" else (98,135))
-        alternate = reference & _reference_mask(hsv, relaxed)
-        if alternate.sum() >= .75 * ref_area and _mad(hsv[..., 0][alternate].astype(float)) <= 5:
-            usable = alternate
-            fraction = float(usable.sum() / ref_area)
-            recovered = True
+        # Keep the original reference when possible, then try a fainter band.
+        limits = (((17, 35), 75), ((17, 35), 30)) if layout == "yellow" else (
+            ((98, 135), 32), ((98, 150), 10)
+        )
+        for hues, minimum in limits:
+            relaxed = replace(profile, reference_min_saturation=minimum, hue_range=hues)
+            alternate = reference & _reference_mask(hsv, relaxed)
+            if (alternate.sum() >= .75 * ref_area
+                    and _mad(hsv[..., 0][alternate].astype(float)) <= 5):
+                usable = alternate
+                fraction = float(usable.sum() / ref_area)
+                recovered = True
+                break
     if fraction < 0.60 or usable.sum() < 32:
         return unavailable(f"insufficient_{layout}_reference")
 
@@ -273,8 +279,34 @@ def detect_corner_whitening(
         else max(profile.min_saturation_drop, 3.0 * 1.4826 * _mad(saturation[usable]))
     )
 
+    # Tinted plastic can compress chroma. Require stable hue and a
+    # substantial fractional drop while retaining the lightness test.
+    if recovered and delta_s is not None and delta_s >= ref_s:
+        noise = _mad(saturation[usable])
+        delta_s = max(10.0, 0.60 * ref_s, 2.0 * noise)
+        if delta_s >= ref_s:
+            return unavailable("insufficient_saturation_headroom")
+
+    lighting_recovered = False
+    if (slab and layout == "silver" and ref_l + delta_l > 100
+            and ref_l <= 89 and ref_s <= 25 and _mad(lightness[usable]) <= 2.5):
+        # On neutral silver only accept near-white pixels clearly above noise.
+        delta_l = max(97 - ref_l, 4.4478 * _mad(lightness[usable]))
+        lighting_recovered = True
     if layout != "blue" and ref_l + delta_l > 100.0:
-        return unavailable("insufficient_lightness_headroom")
+        # A shadow across saturated yellow can inflate the global MAD.
+        # Require a white candidate above the bright end of the local
+        # reference, with a large chroma loss. Reject clipped references.
+        if (not slab or layout != "yellow" or ref_s < 120
+                or _mad(hsv[..., 0][usable].astype(float)) > 3
+                or np.mean(hsv[..., 2][usable] >= 253) > .20):
+            return unavailable("insufficient_lightness_headroom")
+        threshold = max(85.0, float(np.percentile(lightness[usable], 90)) + 3)
+        if threshold > 97:
+            return unavailable("insufficient_lightness_headroom")
+        delta_l = threshold - ref_l
+        delta_s = max(delta_s, ref_s - 55)
+        lighting_recovered = True
     if (layout != "blue" or recovered) and delta_s is not None and ref_s - delta_s < 0:
         return unavailable("insufficient_saturation_headroom")
 
@@ -362,6 +394,10 @@ def detect_corner_whitening(
             metrics["review_reasons"] = reasons
             metrics["provisional"] = True
 
+    if lighting_recovered:
+        metrics["slab_lighting_recovered"] = True
+        metrics["provisional"] = True
+        metrics.setdefault("review_reasons", []).append("slab_variable_lighting")
     if recovered:
         metrics["slab_reference_recovered"] = True
         metrics["provisional"] = True

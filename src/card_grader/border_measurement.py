@@ -20,6 +20,7 @@ class BorderProfile:
     min_coverage: float = 0.65
     min_coherence: float = 0.50
     recover_weak_edges: bool = False
+    narrow_peaks: bool = False
 
     def __post_init__(self) -> None:
         if not 10 <= self.min_margin <= self.max_margin <= 314:
@@ -51,8 +52,10 @@ def _measure_side(image: np.ndarray, a: np.ndarray, b: np.ndarray,
     lab = cv2.GaussianBlur(lab, (0, 1), sigmaX=1.0)
 
     contrast = np.zeros(lab.shape[:2], dtype=np.float32)
-    difference = lab[:, 6:] - lab[:, :-6]
-    contrast[:, 3:-3] = np.linalg.norm(difference, axis=2)
+    radius = 2 if profile.narrow_peaks else 3
+    window = 2 if profile.narrow_peaks else 4
+    difference = lab[:, 2 * radius:] - lab[:, :-2 * radius]
+    contrast[:, radius:-radius] = np.linalg.norm(difference, axis=2)
     strength = np.median(contrast, axis=0)
     allowed = np.flatnonzero((offsets >= profile.min_margin) & (offsets <= profile.max_margin))
     candidates = []
@@ -61,14 +64,14 @@ def _measure_side(image: np.ndarray, a: np.ndarray, b: np.ndarray,
         if (strength[p] < profile.min_contrast or strength[p] < max(strength[p - 2:p + 3])):
             continue
 
-        nearby = np.arange(p - 4, p + 5)
+        nearby = np.arange(p - window, p + window + 1)
         peaks = nearby[np.argmax(contrast[:, nearby], axis=1)]
         good = contrast[np.arange(len(t)), peaks] >= profile.min_contrast
 
         if candidate_check is not None:
             good &= candidate_check(rgb, peaks)
 
-        vectors = difference[np.arange(len(t)), peaks - 3]
+        vectors = difference[np.arange(len(t)), peaks - radius]
 
         if good.any():
             v = vectors[good]
@@ -275,6 +278,10 @@ def measure_borders(
             for i, name in enumerate(SIDE_NAMES)
         }
 
+    return summarize_borders(sides, method)
+
+
+def summarize_borders(sides: dict, method: str) -> dict:
     def ratio(first: str, second: str) -> list[float] | None:
         a, b = sides[first], sides[second]
         if a["status"] != "measured" or b["status"] != "measured":

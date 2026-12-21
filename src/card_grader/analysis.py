@@ -13,7 +13,7 @@ from card_grader.front_guidance import recover_front_outline
 from card_grader.images import load_image
 from card_grader.regions import extract_corner_regions
 from card_grader.edge_quality import assess_edge_quality
-from card_grader.centering import draw_centering, measure_centering, measure_front_centering
+from card_grader.centering import draw_centering, measure_centering, measure_front_centering, recover_slab_centering
 from card_grader.card_layout import classify_layout
 from card_grader.capture_quality import assess_capture_quality
 from card_grader.damage_regions import extract_damage_regions
@@ -269,6 +269,8 @@ def analyze_card(
             else measure_front_centering(front_image)
         )
 
+        if slab and side == "front":
+            centering = recover_slab_centering(rectified, centering, layout_assessment["candidate"])
         centering["outer_edge_status"] = edge_quality["status"]
 
         if centering["status"] in {"measured", "partial"}:

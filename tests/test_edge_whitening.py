@@ -151,3 +151,36 @@ def test_v2_exterior_streak_and_independent_chip():
     assert result.metrics["reflection_excluded_pixels"] > 0
     assert result.metrics["candidate_pixels"] == 2
     assert sum(s["candidate_pixels"] for s in result.metrics["segments"]) == 2
+
+
+@pytest.mark.parametrize("layout,color", [
+    ("blue", (84, 84, 92)), ("yellow", (200, 195, 160)), ("silver", (220, 220, 220)),
+])
+def test_slab_reference_keeps_visible_white_defect(layout, color):
+    image = sample(color)
+    image[63:66, 240:245] = 255
+    assert evaluate(image, layout=layout).metrics["status"] == "unavailable"
+    result = evaluate(image, layout=layout, slab=True)
+    assert result.metrics["status"] == "measured"
+    assert result.metrics["candidate_pixels"] == 15
+    assert any(reason.startswith("slab_") for reason in result.metrics["review_reasons"])
+
+
+@pytest.mark.parametrize("layout,color", [
+    ("blue", (110, 110, 110)), ("yellow", (255, 255, 0)), ("silver", (250, 250, 250)),
+])
+def test_slab_rejects_missing_colour_or_clipped_reference(layout, color):
+    result = evaluate(sample(color), layout=layout, slab=True)
+    assert result.metrics["status"] == "unavailable"
+    assert not result.evaluated_mask.any()
+
+
+def test_slab_yellow_shadow_needs_bright_desaturated_candidate():
+    image = sample((220, 187, 55))
+    image[60:940:2, 80:710] = (135, 115, 34)
+    image[63:66, 240:245] = 255
+    assert evaluate(image, layout="yellow").metrics["status"] == "unavailable"
+    result = evaluate(image, layout="yellow", slab=True)
+    assert result.metrics["status"] == "measured"
+    assert "slab_variable_lighting" in result.metrics["review_reasons"]
+    assert result.metrics["candidate_pixels"] == 15
