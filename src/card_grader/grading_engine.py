@@ -82,7 +82,7 @@ def _damage(report, kind, expected_config):
     if severity.get("method") != "candidate_severity_v1":
         blockers.add("missing_or_unsupported_severity")
     try:
-        if _normalize(severity.get("config")) != _normalize(expected_config):
+        if _normalize(_saved_config(severity)) != _normalize(expected_config):
             blockers.add("severity_config_mismatch")
     except (ValueError, TypeError):
         blockers.add("severity_config_mismatch")
@@ -113,11 +113,18 @@ def _damage(report, kind, expected_config):
                 review_reasons=sorted(reasons | blockers))
 
 
-def _face(report, standards):
+def _saved_config(severity):
+    config = severity.get("config")
+    if isinstance(config, dict) and config.get("version") == "experimental_v1":
+        # Reports saved before the model selector always used union length.
+        return {"edge_length_model": "union", **config}
+    return config
+
+
+def _face(report, config):
     side = report.get("card_side")
     if side not in ("front", "back"):
         raise ValueError("Report must identify its card_side as front or back")
-    config = asdict(standards.severity_config)
     observations = dict(centering=_centering(report),
                         corners=_damage(report, "corners", config),
                         edges=_damage(report, "edges", config))
@@ -244,9 +251,17 @@ def estimate_grades(*reports: dict, standards: GradingStandards = DEFAULT_GRADIN
     """
     if not 1 <= len(reports) <= 2 or not all(isinstance(r, dict) for r in reports):
         raise ValueError("Provide one or two face report dictionaries")
+    config = asdict(standards.severity_config)
+    # Archived pairs keep their saved interpretation. Mixed versions and
+    # altered thresholds must still fail the strict configuration check.
+    if standards is DEFAULT_GRADING_STANDARDS and config["version"] == "experimental_v2":
+        legacy = dict(config, version="experimental_v1", edge_length_model="union")
+        if all(_mapping(_saved_config(_mapping(r.get("damage_severity")))).get("version")
+               == legacy["version"] for r in reports):
+            config = legacy
     faces = {}
     for report in reports:
-        face = _face(report, standards)
+        face = _face(report, config)
         if face["side"] in faces:
             raise ValueError("Duplicate card side")
         faces[face["side"]] = face
@@ -261,6 +276,7 @@ def estimate_grades(*reports: dict, standards: GradingStandards = DEFAULT_GRADIN
                 dict(code="missing_card_side", side=side) for side in missing_sides],
                 special_designation=None))
     return dict(method=METHOD, standards_version=standards.version, calibrated=False,
+                severity_version=config["version"],
                 provisional=True, scope="observed_centering_and_whitening_candidates",
                 surface_evaluated=False, authenticity_evaluated=False,
                 missing_sides=missing_sides, observations=faces, graders=estimates)

@@ -141,6 +141,7 @@ def corrected_report(report, name, region, old_mask, new_mask):
             config = SeverityConfig(version=saved_config["version"],
                                     corner=SeverityLimits(**saved_config["corner"]),
                                     edge=SeverityLimits(**saved_config["edge"]),
+                                    edge_length_model=saved_config.get("edge_length_model", "union"),
                                     minimum_candidate_pixels=saved_config["minimum_candidate_pixels"])
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("Invalid saved severity configuration") from exc

@@ -31,7 +31,49 @@ def _level(value, bounds):
     return len(bounds) + 1
 
 
-def _region(entry, limits: SeverityLimits, config: SeverityConfig, common_reasons):
+def _edge_length_evidence(metrics, name, limits):
+    """Return a scoring proxy only for complete, consistent component data."""
+    components = metrics.get("components")
+    count = metrics["component_count"]
+    total = metrics["damaged_length_mm"]
+    if not isinstance(components, list) or len(components) != count:
+        return None
+
+    lengths, areas, depths = [], [], []
+    across = 1 if name in ("top", "bottom") else 0
+    for component in components:
+        c = _mapping(component)
+        length, area = c.get("length_mm"), c.get("area_mm2")
+        box = c.get("card_bounds_mm")
+        depth = c.get("max_depth_mm")
+        if (not _number(length) or length <= 0 or not _number(area) or area <= 0
+                or not _number(depth) or not isinstance(box, (list, tuple)) or len(box) != 4
+                or not all(type(v) in (float, int) and isfinite(v) for v in box)
+                or box[2] <= box[0] or box[3] <= box[1]):
+            return None
+        lengths.append(length)
+        areas.append(area)
+        # Distance from the rim alone overstates the depth of isolated spots.
+        depths.append(min(depth, box[across + 2] - box[across]))
+
+    longest = max(lengths)
+    if (longest > total + 1e-8 or sum(lengths) < total - 1e-8
+            or not isclose(sum(areas), metrics["damage_area_mm2"], abs_tol=1e-8)
+            or not isclose(max(areas), metrics["largest_component_mm2"], abs_tol=1e-8)
+            or not isclose(max(c["max_depth_mm"] for c in components),
+                           metrics["max_damage_depth_mm"], abs_tol=1e-8)):
+        return None
+
+    # Experimental dispersed_v1: keep the longest mark, count a quarter of
+    # the remaining union and allow at least one micro unit per component.
+    # This score never replaces the measured union in the report.
+    weighted = longest + .25 * (total - longest)
+    score = min(total, max(weighted, count * limits.damaged_length_mm[0], max(depths)))
+    return dict(longest_component_mm=longest, component_depth_span_mm=max(depths),
+                effective_length_mm=score)
+
+
+def _region(name, entry, limits: SeverityLimits, config: SeverityConfig, common_reasons, widespread):
     metrics = _mapping(entry.get("damage_metrics"))
     reasons = (set(common_reasons) | _reasons(entry.get("review_reasons"))
                | _reasons(metrics.get("review_reasons")))
@@ -72,6 +114,22 @@ def _region(entry, limits: SeverityLimits, config: SeverityConfig, common_reason
         return finish()
 
     levels = {key: _level(value, bounds[key]) for key, value in values.items()}
+    if (limits.damaged_length_mm is not None and config.edge_length_model == "dispersed_v1"
+            and count > 1 and metrics["status"] == "measured" and coverage >= 1 - 1e-9):
+        evidence = _edge_length_evidence(metrics, name, limits)
+        if widespread:
+            reasons.add("all_edges_affected_using_union")
+        elif evidence is None:
+            reasons.add("edge_components_unverified_using_union")
+        else:
+            values.update(evidence)
+            raw = levels.pop("damaged_length_mm")
+            # Fragmentation alone can lower the length penalty by one tier.
+            adjusted = max(raw - 1, _level(evidence["effective_length_mm"], limits.damaged_length_mm))
+            levels["effective_length_mm"] = adjusted
+            result["union_length_level"] = raw
+            if adjusted < raw:
+                reasons.add("experimental_dispersed_edge_adjustment")
     level = max(levels.values())
     pixel_range = metrics.get("evaluated_pixel_area_mm2_range")
     sampling = None
@@ -97,7 +155,11 @@ def _region(entry, limits: SeverityLimits, config: SeverityConfig, common_reason
 
 
 def _group(entries, names, limits, config, common_reasons):
-    regions = {name: _region(_mapping(entries.get(name)), limits, config, common_reasons)
+    # Do not discount fragmentation when wear spans the entire perimeter.
+    areas = (_mapping(_mapping(entries.get(name)).get("damage_metrics")).get("damage_area_mm2")
+             for name in names)
+    widespread = limits.damaged_length_mm is not None and all(_number(a) and a > 0 for a in areas)
+    regions = {name: _region(name, _mapping(entries.get(name)), limits, config, common_reasons, widespread)
                for name in names}
     available = [r for r in regions.values() if r["status"] != "unavailable"]
     complete = len(available) == len(names) and all(r["status"] == "measured" for r in available)

@@ -192,3 +192,18 @@ def test_review_preview_preserves_strict_limits_and_missing_data():
     assert preview["criteria"]["edges"]["status"] == "incomplete"
     assert preview["criteria"]["centering"]["status"] == "incomplete"
     assert preview["criteria"]["corners"]["grade"] == 10
+
+
+def test_saved_union_pair_is_readable_without_mixing_versions():
+    front, back = face("front"), face("back")
+    for report in (front, back):
+        cfg = report["damage_severity"]["config"]
+        cfg["version"] = "experimental_v1"
+        del cfg["edge_length_model"]
+    old = estimate_grades(front, back)
+    assert old["severity_version"] == "experimental_v1"
+    assert old["graders"]["BGS"]["card"]["grade"] == 10
+    mixed = estimate_grades(front, face("back"))
+    assert mixed["graders"]["BGS"]["card"]["status"] == "incomplete"
+    back["damage_severity"]["config"]["minimum_candidate_pixels"] = 42
+    assert estimate_grades(front, back)["graders"]["BGS"]["card"]["status"] == "incomplete"
