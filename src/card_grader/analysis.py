@@ -230,21 +230,22 @@ def analyze_card(
         )
 
     capture_quality = assess_capture_quality(image.shape, corners, rectified)
+    slab = detection["path"] == "slab_nested" or (
+        preview_corners is not None and previous.get("capture_type") == "slab"
+    )
+    layout_assessment = classify_layout(rectified, side)
     damage_regions = None
 
     if export_damage_regions or whitening_enabled:
-        damage_regions = extract_damage_regions(image, matrix)
+        damage_regions = extract_damage_regions(
+            image, matrix, blue_slab=slab and side == "back" and layout_assessment["candidate"] == "blue",
+        )
 
         regions = { name: region.crop for name, region in damage_regions.items() }
     else:
         regions = extract_corner_regions(image, matrix)
 
-    slab = detection["path"] == "slab_nested" or (
-        preview_corners is not None and previous.get("capture_type") == "slab"
-    )
-    # When a sleeve desaturates a printed yellow border, recover layout
-    # evidence only from consistent hue on at least three complete sides.
-    layout_assessment = classify_layout(rectified, side)
+    # Recover faded yellow on slab fronts only.
     front_image = rectified
     if slab and side == "front" and layout_assessment["candidate"] in (None, "yellow"):
         hsv = cv2.cvtColor(rectified, cv2.COLOR_RGB2HSV)
@@ -447,6 +448,8 @@ def analyze_card(
                 entry["boundary_fit"] = region.boundary_fit
                 reasons = list(entry.get("review_reasons", []))
 
+                if region.boundary_fit.get("method") == "blue_slab_arc_v1":
+                    reasons.append("slab_corner_arc_requires_review")
                 if region.boundary_fit["status"] != "fitted":
                     reasons.append("card_boundary_fit_unverified")
 

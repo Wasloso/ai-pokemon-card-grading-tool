@@ -100,3 +100,58 @@ def test_local_arc_defect_survives_robust_fit():
     assert not (result.mask & ~expected).any()
     # The conservative subpixel fringe may exclude a few ambiguous edge pixels.
     assert (result.mask & expected).sum() / expected.sum() >= .8
+
+def faded_back(offset=7, radius=32):
+    image = np.full((1000, 800, 3), (105, 100, 95), np.uint8)
+    matrix = np.array([[1., 0, -80], [0, 1., -60], [0, 0, 1.]])
+    y, x = np.ogrid[:1000, :800]
+    u = np.minimum(x - 80, 709 - x) - offset
+    v = np.minimum(y - 60, 939 - y)
+    distance = radius - np.hypot(np.maximum(radius - u, 0), np.maximum(radius - v, 0))
+    image[distance >= 0] = (95, 100, 115)
+    return image, matrix
+
+
+def test_faint_blue_arc_is_opt_in_and_symmetric():
+    image, matrix = faded_back()
+    plain = extract_damage_regions(image, matrix)
+    for name, region in extract_damage_regions(image, matrix, blue_slab=True).items():
+        assert plain[name].boundary_fit["status"] == "nominal_fallback"
+        assert region.boundary_fit["method"] == "blue_slab_arc_v1"
+        assert region.boundary_fit["radius"] == pytest.approx(32, abs=2)
+        assert region.boundary_fit["offset_u"] == pytest.approx(7, abs=1)
+        assert region.boundary_fit["offset_v"] == pytest.approx(0, abs=1)
+        assert not detect_corner_whitening(region, version="v2", slab=True).mask.any()
+
+
+def test_faint_blue_arc_preserves_real_chip_and_mask_replay():
+    from card_grader.manual_damage import restore_region
+
+    image, matrix = faded_back()
+    image[74:78, 99:103] = 245
+    region = extract_damage_regions(image, matrix, blue_slab=True)["top_left"]
+    result = detect_corner_whitening(region, version="v2", slab=True)
+    assert result.metrics["candidate_pixels"] == 16
+    entry = dict(result.metrics, boundary_fit=region.boundary_fit,
+                 damage_metrics=dict(status="measured", coverage=1))
+    report = dict(geometry_status="supported", homography=matrix,
+                  regions={"top_left": dict(bounds=region.crop.bounds)},
+                  whitening={"regions": {"top_left": entry}})
+    replay = restore_region(report, "top_left", region.crop.image, result.mask)
+    np.testing.assert_array_equal(replay.analysis_mask, region.analysis_mask)
+
+
+def test_blue_arc_needs_both_straight_sides():
+    image, matrix = faded_back()
+    image[105:151, 70:102] = 110
+    region = extract_damage_regions(image, matrix, blue_slab=True)["top_left"]
+    assert region.boundary_fit["status"] == "nominal_fallback"
+
+
+def test_blue_arc_rejects_neutral_or_clipped_input():
+    image, matrix = faded_back()
+    clipped = extract_damage_regions(image[60:940, 80:710], np.eye(3), blue_slab=True)
+    assert all("method" not in region.boundary_fit for region in clipped.values())
+    image[:] = 100
+    neutral = extract_damage_regions(image, matrix, blue_slab=True)
+    assert all(region.boundary_fit["status"] == "nominal_fallback" for region in neutral.values())

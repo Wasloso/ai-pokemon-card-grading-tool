@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from card_grader.card_boundary import fit_corner_boundary
+from card_grader.card_boundary import fit_blue_slab_corner, fit_corner_boundary
 from card_grader.regions import CornerRegion, extract_corner_regions
 
 @dataclass(frozen=True)
@@ -58,7 +58,8 @@ def _corner_mask(crop: CornerRegion, matrix: np.ndarray, name: str, width: int, 
 
 def extract_damage_regions(image: np.ndarray, matrix: np.ndarray, width: int = 630, height: int = 880,
                            size: int = 100, margin: int = 12, *, radius: float = 25.0, edge_band: float = 12.0,
-                           reference_depth: float = 20.0, uncertainty: float = 4.0) -> dict[str, DamageRegion]:
+                           reference_depth: float = 20.0, uncertainty: float = 4.0,
+                           blue_slab: bool = False) -> dict[str, DamageRegion]:
     if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
         raise ValueError("Expected an RGB uint8 image")
     if not np.isfinite([radius, edge_band, reference_depth, uncertainty]).all():
@@ -81,12 +82,16 @@ def extract_damage_regions(image: np.ndarray, matrix: np.ndarray, width: int = 6
     matrix = matrix / scale
 
     # Keep the existing crop rounding and bounds exactly unchanged
-    return {
-        name: _corner_mask(
-            crop, matrix, name, width, height, size, margin,
-            radius, edge_band, reference_depth, uncertainty,
-            fit_corner_boundary(image, matrix, name, width, height, size, radius),
-        )
-
-        for name, crop in crops.items()
-    }
+    regions = {}
+    for name, crop in crops.items():
+        fit = fit_corner_boundary(image, matrix, name, width, height, size, radius)
+        retry = (fit is None and blue_slab and not crop.clipped and
+                 (width, height, size, margin, radius) == (630, 880, 100, 12, 25.))
+        if retry:
+            fit = fit_blue_slab_corner(image, matrix, name, width, height)
+        region = _corner_mask(crop, matrix, name, width, height, size, margin,
+                              radius, edge_band, reference_depth, uncertainty, fit)
+        if retry and fit is not None:
+            region.boundary_fit["method"] = "blue_slab_arc_v1"
+        regions[name] = region
+    return regions

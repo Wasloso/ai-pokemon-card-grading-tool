@@ -94,3 +94,85 @@ def fit_edge_boundary(image, matrix, name, width, height, size):
         u, v = d, s
     return fit_transition(image, np.linalg.inv(matrix), np.stack((u, v), axis=-1), offsets[0],
                           step=2, support=.75, tolerance=1.)
+
+def fit_blue_slab_corner(image, matrix, name, width, height, radius_hint=25.):
+    """Recover a missing arc on a normalized blue back using colour transitions."""
+    inverse = np.linalg.inv(matrix)
+    h, w = image.shape[:2]
+
+    def sample(grid):
+        grid = grid.copy()
+        if name.endswith("right"):
+            grid[..., 0] = width - 1 - grid[..., 0]
+        if name.startswith("bottom"):
+            grid[..., 1] = height - 1 - grid[..., 1]
+        xy = cv2.perspectiveTransform(grid, inverse).astype(np.float32)
+        if (not np.isfinite(xy).all() or np.any(xy < 0)
+                or np.any(xy[..., 0] > w - 1) or np.any(xy[..., 1] > h - 1)):
+            return None
+        rgb = cv2.remap(image, xy, None, cv2.INTER_LINEAR).astype(np.float32)
+        return rgb[..., 2] - rgb[..., 0]
+
+    # Sample rays from the surrounding plastic towards the printed border.
+    # A neutral highlight alone cannot support the transition.
+    theta = np.linspace(0, np.pi / 2, 49)
+    directions = np.column_stack((np.cos(theta), np.sin(theta)))
+    origin = 32.
+    offsets = np.arange(-10., 20.1, .5)
+    grid = origin - (origin - offsets[:, None]) * directions[:, None, :]
+    blue = sample(grid)
+    if blue is None:
+        return None
+    outer = np.median(blue[:, :9], axis=1)
+    inner = np.median(blue[:, -9:], axis=1)
+    midpoint = (outer + inner) / 2
+    crossing = ((blue[:, 4:-4] >= midpoint[:, None])
+                & (blue[:, 8:] - blue[:, :-8] >= 6))
+    valid = (inner >= 8) & (inner - outer >= 18) & (outer < 5) & crossing.any(axis=1)
+    if valid.mean() < .85 or np.median(inner) > 60:
+        return None
+
+    # Centre the first half-pixel bin. Fit the signed distance to the same
+    # rounded rectangle used by the damage masks, including its tangents.
+    position = offsets[4:-4][crossing.argmax(axis=1)] - .25
+    points = origin - (origin - position[:, None]) * directions
+    params = np.array([0., 0., origin])
+    support = valid.copy()
+    for _ in range(6):
+        delta = np.maximum(params[:2] + params[2] - points, 0)
+        lengths = np.linalg.norm(delta, axis=1)
+        error = lengths - params[2]
+        normal = delta / np.maximum(lengths[:, None], 1e-8)
+        jacobian = np.column_stack((normal, normal.sum(axis=1) - 1))
+        step, _, rank, _ = np.linalg.lstsq(jacobian[support], error[support], rcond=None)
+        if rank != 3:
+            return None
+        params -= step
+        distance = np.linalg.norm(np.maximum(params[:2] + params[2] - points, 0), axis=1)
+        support = valid & (np.abs(distance - params[2]) <= 2.)
+        if support.mean() < .80:
+            return None
+
+    u, v, radius = map(float, params)
+    if (not 20 <= radius <= 43 or min(u, v) < -4 or max(u, v) > 12
+            or support.mean() < .85 or any(part.mean() < .6 for part in np.array_split(support, 5))):
+        return None
+
+    # A fallback must resolve a displacement larger than the fit tolerance.
+    # Otherwise preserve the nominal mask, including its boundary pixels.
+    arc = params[:2] + radius * (1 - directions)
+    displacement = np.linalg.norm(np.maximum(radius_hint - arc, 0), axis=1) - radius_hint
+    if np.median(np.abs(displacement)) <= 2.:
+        return None
+
+    # Require independent colour evidence on both adjoining straight edges.
+    along = np.linspace(45., 85., 21)[:, None]
+    for axis, offset in enumerate((u, v)):
+        grid = np.stack(np.broadcast_arrays(offset + np.array([-8., 10.]), along), axis=-1)
+        samples = sample(grid if axis == 0 else grid[..., ::-1])
+        if (samples is None or np.median(samples[:, 1]) < 4
+                or np.mean(samples[:, 1] - samples[:, 0] >= 12) < .75):
+            return None
+    # The colour midpoint can be slightly inside a pale rim. Allow one
+    # sampling step of uncertainty so a small chip stays in the mask.
+    return u - .5, v - .5, radius, float(support.mean())
