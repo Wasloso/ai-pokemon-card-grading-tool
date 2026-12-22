@@ -171,10 +171,62 @@ def measure_centering(image: np.ndarray) -> dict:
         rejection_reason="blue_border_not_supported",
     )
 
+def _section_line(image: np.ndarray, name: str, layout: str) -> dict | None:
+    """Track the first strong transition independently along a tilted border."""
+    corners = np.array([[0, 0], [629, 0], [629, 879], [0, 879]])
+    index = ("top", "right", "bottom", "left").index(name)
+    strip = np.rot90(image, index)[:55]
+    width = strip.shape[1]
+    lab = cv2.cvtColor(strip.astype(np.float32) / 255, cv2.COLOR_RGB2LAB)
+    colour = border_mask(strip, layout)
+    samples = []
+    for cols in np.array_split(np.arange(round(.09 * width), round(.91 * width)), 9):
+        profile = np.median(lab[:, cols], axis=1)
+        strength = np.linalg.norm(profile[4:] - profile[:-4], axis=1)
+        for p in range(8, 44):
+            if strength[p] < 10 or strength[p] < strength[p-2:p+3].max():
+                continue
+            if colour[3:p, cols].mean() < .85:
+                break
+            if layout == "yellow" and profile[p, 2] - profile[p+4, 2] < 6:
+                break
+            # A sharp step produces a four-sample plateau. Use its midpoint.
+            end = p
+            while end + 1 < len(strength) and strength[end + 1] == strength[p]:
+                end += 1
+            if end - p <= 3:
+                samples.append((cols.mean() / (width - 1), (p + end) / 2 + 2))
+            break
+    if len(samples) < 7:
+        return None
+    t, offsets = np.array(samples).T
+    slope, start = np.polyfit(t, offsets, 1)
+    # Discard isolated lettering or a stamp, then refit with both ends present.
+    keep = abs(offsets - (start + slope * t)) <= 2.5
+    if keep.sum() < 7:
+        return None
+    t, offsets = t[keep], offsets[keep]
+    slope, start = np.polyfit(t, offsets, 1)
+    errors = abs(offsets - (start + slope * t))
+    ends = np.array([start, start + slope])
+    if (t.min() > .25 or t.max() < .75 or errors.max() > 2.5
+            or np.median(errors) > 1 or abs(slope) > 16
+            or ends.min() < 10 or ends.max() > 45):
+        return None
+    a, b = corners[index], corners[(index + 1) % 4]
+    inward = np.array([a[1] - b[1], b[0] - a[0]]) / np.linalg.norm(b - a)
+    return {
+        "status": "measured", "measurement_source": "slab_section_fit",
+        "margin_px": float(ends.mean()), "coverage": len(t) / 9,
+        "median_fit_residual_px": float(np.median(errors)), "skew_px": float(slope),
+        "line": [(a + ends[0] * inward).tolist(), (b + ends[1] * inward).tolist()],
+    }
+
+
 def recover_slab_centering(image: np.ndarray, result: dict, layout: str | None) -> dict:
     """Retry missing lines on the original, unenhanced slab image."""
     if (result["status"] not in {"partial", "unavailable"}
-            or layout not in {"yellow", "silver"} or not result.get("sides")):
+            or layout not in {"yellow", "silver", "blue"} or not result.get("sides")):
         return result
 
     def first_transition(rgb, peaks):
@@ -204,7 +256,7 @@ def recover_slab_centering(image: np.ndarray, result: dict, layout: str | None) 
         first = 10 + onset[0] + 2
         return continuous & (peaks >= first - 2) & (peaks <= first + 6)
 
-    trial = measure_borders(
+    trial = None if layout == "blue" else measure_borders(
         image, profile=BorderProfile(min_coverage=.75, min_contrast=3,
                                     min_coherence=.25, max_margin=45, narrow_peaks=True),
         method=result["method"], candidate_check=first_transition,
@@ -212,8 +264,10 @@ def recover_slab_centering(image: np.ndarray, result: dict, layout: str | None) 
     sides = dict(result["sides"])
     recovered = False
     for name, old in sides.items():
-        new = trial["sides"][name]
-        if old["status"] == "measured" or new["status"] != "measured":
+        if old["status"] == "measured":
+            continue
+        new = trial["sides"][name] if trial else old
+        if new["status"] != "measured":
             continue
         if old.get("reason") == "ambiguous_inner_edge" and layout != "silver":
             continue
@@ -222,6 +276,14 @@ def recover_slab_centering(image: np.ndarray, result: dict, layout: str | None) 
         sides[name] = dict(new, measurement_source="slab_first_transition",
                            initial_reason=old.get("reason"))
         recovered = True
+    missing = [key for key, side in sides.items() if side["status"] != "measured"]
+    if layout in {"blue", "yellow"} and len(missing) == 1:
+        name = missing[0]
+        if sides[name].get("reason") == "no_consistent_inner_edge":
+            line = _section_line(image, name, layout)
+            if line:
+                sides[name] = dict(line, initial_reason=sides[name]["reason"])
+                recovered = True
     if not recovered:
         return result
 

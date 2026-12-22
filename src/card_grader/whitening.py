@@ -302,7 +302,7 @@ def _sensitive_candidates(
 
 def detect_corner_whitening(
     region: DamageRegion, *, layout: str = "blue", min_component_area: int | None = None,
-    version: CornerWhiteningVersion = "v1", slab: bool = False,
+    version: CornerWhiteningVersion = "v1", slab: bool = False, edge_segment: bool = False,
 ) -> WhiteningResult:
     """Use V1 by default for legacy callers, including edge segments."""
     if version not in ("v1", "v2"):
@@ -361,6 +361,15 @@ def detect_corner_whitening(
                 fraction = float(usable.sum() / ref_area)
                 recovered = True
                 break
+    silver_edge = slab and edge_segment and layout == "silver"
+    shadow = False
+    if silver_edge and fraction < .60 and np.mean(hsv[..., 2][reference] >= 100) >= .30:
+        # Keep the chroma limit and require a mix of lit and shaded pixels.
+        alternate = reference & _reference_mask(hsv, replace(profile, reference_min_value=55))
+        if alternate.sum() >= .75 * ref_area:
+            usable = alternate
+            fraction = float(usable.sum() / ref_area)
+            shadow = True
     if fraction < 0.60 or usable.sum() < 32:
         return unavailable(f"insufficient_{layout}_reference")
 
@@ -382,7 +391,17 @@ def detect_corner_whitening(
         if delta_s >= ref_s:
             return unavailable("insufficient_saturation_headroom")
 
-    lighting_recovered = False
+    lighting_recovered = shadow
+    if silver_edge and (shadow or ref_l + delta_l > 100):
+        # A foil gradient can inflate MAD. Keep a conservative white floor
+        # and require clear separation from the bright tail of the reference.
+        threshold = max(90., ref_l + profile.min_lightness_increase,
+                        float(np.percentile(lightness[usable], 95)) + 6)
+        if threshold <= 97 and (shadow or ref_s <= 45):
+            delta_l = threshold - ref_l
+            lighting_recovered = True
+        elif shadow:
+            return unavailable("insufficient_lightness_headroom")
     if (slab and layout == "silver" and ref_l + delta_l > 100
             and ref_l <= 89 and ref_s <= 25 and _mad(lightness[usable]) <= 2.5):
         # On neutral silver only accept near-white pixels clearly above noise.

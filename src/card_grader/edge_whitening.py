@@ -178,7 +178,9 @@ def detect_edge_whitening(
                  for kind in ("roi", "card", "analysis", "reference", "boundary")]
         segment = DamageRegion(crop, *masks)
         # Delay component filtering until the masks of all segments are joined.
-        result = detect_corner_whitening(segment, layout=layout, min_component_area=1, slab=slab)
+        result = detect_corner_whitening(
+            segment, layout=layout, min_component_area=1, slab=slab, edge_segment=True
+        )
         keys = ("status", "reason", "slab_reference_recovered", "slab_lighting_recovered", "analysis_pixels", "reference_pixels",
                 "reference_lightness", "reference_saturation", "min_lightness_increase",
                 "min_saturation_drop", f"{layout}_reference_fraction")

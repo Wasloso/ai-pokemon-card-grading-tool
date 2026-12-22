@@ -231,3 +231,15 @@ def test_silver_slab_keeps_wear_without_localized_spill(background):
     image[60:69, 225:310] = 245
     result = evaluate(image, layout="silver", version="v2", slab=True)
     assert result.mask.sum() >= 85 * 4
+
+
+def test_silver_slab_gradient_requires_unclipped_reference():
+    image = sample((80, 80, 80))
+    image[:, ::2] = 155
+    result = evaluate(image, layout="silver", slab=True)
+    assert result.metrics["status"] == "measured"
+    assert "slab_variable_lighting" in result.metrics["review_reasons"]
+    assert not result.mask.any()
+    assert evaluate(image, layout="silver").metrics["status"] != "measured"
+    image[:, ::2] = 255
+    assert evaluate(image, layout="silver", slab=True).metrics["status"] != "measured"

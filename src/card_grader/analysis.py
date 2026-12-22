@@ -273,7 +273,7 @@ def analyze_card(
             else measure_front_centering(front_image)
         )
 
-        if slab and side == "front":
+        if slab:
             centering = recover_slab_centering(rectified, centering, layout_assessment["candidate"])
         centering["outer_edge_status"] = edge_quality["status"]
 
