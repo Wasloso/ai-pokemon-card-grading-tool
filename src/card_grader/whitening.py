@@ -121,6 +121,44 @@ def _reflection_mask(region, mask):
     return dubious[labels]
 
 
+def _silver_glare_mask(region, white, scale, reference_median):
+    """Separate long highlights that cross the card outline from isolated chips."""
+    exterior = region.roi_mask & ~region.card_mask
+    bright = region.roi_mask & (white >= max(225., reference_median + 25))
+    spill = bright & exterior
+    if not spill.any() or spill.sum() >= .5 * exterior.sum():
+        return np.zeros_like(bright)
+
+    # Label only the interior. Otherwise a bright background can connect
+    # several unrelated defects and make them look like one long reflection.
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (bright & region.analysis_mask).astype(np.uint8), connectivity=8
+    )
+    touching = cv2.dilate(spill.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+    contact = np.bincount(labels[touching], minlength=count)
+    span = stats[:, 2:4].max(axis=1)
+    thickness = stats[:, 2:4].min(axis=1)
+    streak = ((span >= 18 * scale) & (span >= 3 * thickness)
+              & (contact >= max(4, round(6 * scale))))
+    streak[0] = False
+    return streak[labels]
+
+
+def _silver_seed_mask(region, white, scale):
+    reference = region.reference_mask
+    median, high, tail = np.percentile(white[reference], [50, 99, 99.8])
+    threshold = 0.
+    if high - median >= 25:
+        threshold = min(250., high + 15)
+        # Repeated, disconnected glints in the reference are stronger
+        # evidence of foil than a single bright patch or lighting gradient.
+        flecks = reference & (white >= median + 23)
+        _, _, stats, _ = cv2.connectedComponentsWithStats(flecks.astype(np.uint8), connectivity=8)
+        if reference.sum() >= 500 and np.count_nonzero(stats[1:, cv2.CC_STAT_AREA] >= 2) >= 5:
+            threshold = min(250., tail + 15)
+    return (white >= threshold) & ~_silver_glare_mask(region, white, scale, median)
+
+
 def _slab_artifacts(region: DamageRegion, candidates: np.ndarray, layout: str,
                     evaluated: np.ndarray) -> np.ndarray:
     """Find edge halos and diffuse colour shifts in an assembled V2 mask."""
@@ -159,11 +197,7 @@ def _slab_artifacts(region: DamageRegion, candidates: np.ndarray, layout: str,
     deep = ~region.boundary_mask & (white >= 180) & (white >= .85 * value)
     seeds = candidates & (peak | deep | ~supported)
     if layout == "silver" and region.reference_mask.any() and np.array_equal(band, region.analysis_mask):
-        # Foil speckles also occur in the intact reference strip. Require
-        # evidence above its bright tail only on textured silver borders.
-        median, high = np.percentile(white[region.reference_mask], [50, 99])
-        if high - median >= 25:
-            seeds &= (white >= min(250., high + 15)) | ~supported
+        seeds &= _silver_seed_mask(region, white, scale) | ~supported
     adjacent = cv2.dilate(seeds.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
     retained = seeds | (candidates & adjacent & (contrast >= 6))
     return candidates & ~_components(retained, 2)

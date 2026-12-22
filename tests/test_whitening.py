@@ -161,3 +161,23 @@ def test_slab_v2_silver_foil_speckles_use_reference_tail():
     assert result.metrics["slab_artifact_excluded_pixels"] > 0
     assert result.mask[20:23, 80:83].all()
     assert result.mask.sum() <= 16
+
+
+def test_sparse_silver_glints_and_an_isolated_white_chip():
+    image, matrix = sample_card(background=20)
+    region = extract_damage_regions(image, matrix)["top_left"]
+    rgb = region.crop.image.copy()
+    rgb[region.card_mask] = 125
+    y, x = np.indices(region.card_mask.shape)
+    flecks = (x % 10 < 2) & (y % 10 < 2) & region.reference_mask
+    rgb[flecks] = 170
+    # A few reference glints are brighter than the 99th percentile.
+    rows, cols = np.nonzero(flecks)
+    rgb[rows[:8], cols[:8]] = 210
+    rgb[19:22, 50:54] = 208
+    rgb[19:22, 80:84] = 250
+    region = replace(region, crop=replace(region.crop, image=rgb))
+    result = detect_corner_whitening(region, layout="silver", version="v2", slab=True)
+    assert result.mask[19:22, 80:84].all()
+    assert not result.mask[19:22, 50:54].any()
+    assert result.metrics["slab_artifact_excluded_pixels"] >= 12

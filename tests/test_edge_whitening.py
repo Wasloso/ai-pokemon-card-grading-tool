@@ -208,3 +208,26 @@ def test_slab_v2_preserves_broad_interior_wear():
     result = evaluate(image, version="v2", slab=True)
     assert result.mask.sum() == 360
     assert result.metrics["slab_artifact_excluded_pixels"] == 0
+
+
+def test_silver_slab_glare_crosses_outline_and_segment_seam():
+    image = sample((140, 140, 140))
+    image[54:69, 225:310] = 245
+    image[67:70, 430:434] = 250
+    result = evaluate(image, layout="silver", version="v2", slab=True)
+    raw = evaluate(image, layout="silver", version="v2")
+    assert result.metrics["status"] == "measured"
+    assert result.metrics["slab_artifact_excluded_pixels"] > 100
+    assert raw.mask.sum() > 100
+    assert result.mask.sum() == 12
+    assert sum(s["candidate_pixels"] for s in result.metrics["segments"]) == 12
+    np.testing.assert_array_equal(result.evaluated_mask, raw.evaluated_mask)
+
+
+@pytest.mark.parametrize("background", [20, 240])
+def test_silver_slab_keeps_wear_without_localized_spill(background):
+    image = sample((140, 140, 140))
+    image[:60] = background
+    image[60:69, 225:310] = 245
+    result = evaluate(image, layout="silver", version="v2", slab=True)
+    assert result.mask.sum() >= 85 * 4
