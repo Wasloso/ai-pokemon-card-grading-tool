@@ -1,6 +1,7 @@
 """Prepare labeled measurements for future calibration; never change the grade rules.
 
-Input: CSV manifest with one row per capture/session and real numeric grade.
+With --bgs-metadata, compare paired photos and labels in bgs_comparison.csv.
+Otherwise use a CSV manifest with one row per capture/session and real numeric grade.
 Report paths are resolved relative to the manifest. A paired export or two
 single-side exports are supported. Output is a new directory of CSV tables.
 Labels and physical-card group IDs are supplied by the dataset curator, not
@@ -316,14 +317,142 @@ def prepare_dataset(manifest: Path, output: Path, *, seed: int = 42):
     return summary
 
 
+def _bgs_blocker(blocker, reports):
+    """Attach the physical measurements behind a failed rule, if available."""
+    name, kind = blocker.get("region"), blocker.get("criterion")
+    if not name or kind not in REGIONS:
+        return blocker
+    face = reports[blocker["side"]]
+    detail = face["damage_severity"][kind]["regions"][name]
+    section = "edge_whitening" if kind == "edges" else "whitening"
+    region = _mapping(_mapping(face.get(section)).get("regions")).get(name, {})
+    components = _mapping(region.get("damage_metrics")).get("components") or []
+    lengths = [c["length_mm"] for c in components if _number(c.get("length_mm"))]
+    return dict(blocker, limiting_metrics=detail.get("limiting_metrics"),
+                measurements=detail.get("measurements"),
+                longest_component_mm=max(lengths, default=None),
+                boundary_fit=_mapping(region.get("boundary_fit")).get("status"),
+                slab_excluded_pixels=region.get("slab_artifact_excluded_pixels"))
+
+
+def _bgs_label(value, kind):
+    grade = float(value)
+    if not 1 <= grade <= 10 or grade * 2 % 1:
+        raise ValueError(f"Invalid BGS {kind} label")
+    return grade
+
+
+def compare_bgs_reports(reports, labels):
+    """Join labels only after inference. Keep strict and preview results distinct."""
+    strict = (estimate_grades(*reports)["graders"]["BGS"]["card"] if reports else
+              dict(status="incomplete", grade=None, blockers=[
+                  dict(code="missing_card_side", side=s) for s in ("front", "back")]))
+    preview = strict.get("review_preview", strict)
+    faces = {report["card_side"]: report for report in reports}
+    result = dict(card_id=labels["card_id"], strict_status=strict["status"],
+                  strict_grade=strict["grade"], used_review_preview=preview is not strict,
+                  waived_flags=_json(preview.get("waived", [])))
+    for kind in ("card", "centering", "corners", "edges"):
+        actual = _bgs_label(labels["grade" if kind == "card" else kind], kind)
+        prediction = preview if kind == "card" else preview.get("criteria", {}).get(kind, {})
+        grade = prediction.get("grade")
+        result[kind + "_actual"] = actual
+        result[kind + "_status"] = prediction.get("status", "incomplete")
+        result[kind + "_estimate"] = grade
+        result[kind + "_delta"] = grade - actual if grade is not None else None
+    # For a numeric estimate blockers describe the next higher grade.
+    failures = [_bgs_blocker(b, faces) for b in preview["blockers"]]
+    result["below_range_causes"] = " | ".join(
+        " ".join((b["side"], b["criterion"], b.get("region", ""),
+                  ",".join(b.get("limiting_metrics") or [b["code"]])))
+        for b in failures if preview["status"] == "below_modeled_range"
+    )
+    result["blockers"] = _json(failures)
+    return result
+
+
+def compare_bgs(metadata, images_root, output):
+    """Evaluate the paired photo layout of metadata.csv without training on labels."""
+    from card_grader.analysis import analyze_card
+    from card_grader.geometry import CardOutlineNotFoundError
+
+    if output.exists():
+        raise ValueError("Choose a new output directory")
+    root = images_root.resolve()
+    required = {"card_id", "grade", "centering", "corners", "edges", "front_path", "back_path"}
+    rows, seen, certificates, paths = [], set(), set(), set()
+    with metadata.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        fields = reader.fieldnames or []
+        if not required <= set(fields) or len(fields) != len(set(fields)):
+            raise ValueError("Invalid BGS metadata columns")
+        for row in reader:
+            if None in row or None in row.values():
+                raise ValueError(f"Wrong number of fields on line {reader.line_num}")
+            row = {k: v.strip() for k, v in row.items()}
+            key, cert = row["card_id"].casefold(), row.get("cert_number", "")
+            if not key or key in seen or (cert and cert in certificates):
+                raise ValueError(f"Missing ID or duplicate BGS card on line {reader.line_num}")
+            for kind in ("grade", "centering", "corners", "edges"):
+                try:
+                    _bgs_label(row[kind], kind)
+                except ValueError as exc:
+                    raise ValueError(f"Invalid BGS {kind} on line {reader.line_num}") from exc
+            seen.add(key)
+            certificates.add(cert)
+            images = {}
+            for side in ("front", "back"):
+                path = (root / row[side + "_path"].replace("\\", "/")).resolve()
+                if not path.is_relative_to(root) or not path.is_file() or path in paths:
+                    raise ValueError(f"Invalid or reused {side} image on line {reader.line_num}")
+                paths.add(path)
+                images[side] = path
+            rows.append((row, images))
+    if not rows:
+        raise ValueError("No BGS samples")
+
+    comparisons = []
+    for row, images in rows:
+        reports, missing = [], []
+        for side, path in images.items():
+            try:
+                reports.append(analyze_card(path, None, side=side,
+                                            whitening_enabled=True, edge_whitening=True))
+            except CardOutlineNotFoundError:
+                missing.append(side)
+        try:
+            comparison = compare_bgs_reports(reports, row)
+        except ValueError as exc:
+            raise ValueError(f"Card {row['card_id']}: {exc}") from exc
+        comparison["outline_missing"] = ",".join(missing)
+        comparisons.append(comparison)
+
+    output.mkdir(parents=True, exist_ok=False)
+    with (output / "bgs_comparison.csv").open("x", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(comparisons[0]))
+        writer.writeheader()
+        writer.writerows(comparisons)
+    return {kind: dict(Counter(r[kind + "_status"] for r in comparisons))
+            for kind in ("card", "centering", "corners", "edges")}
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--manifest", type=Path)
+    source.add_argument("--bgs-metadata", type=Path, help="Compare paired photos against BGS labels")
+    parser.add_argument("--images-root", type=Path, help="Base directory for BGS front_path and back_path")
     parser.add_argument("--output", type=Path, required=True, help="New output directory")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     try:
-        summary = prepare_dataset(args.manifest, args.output, seed=args.seed)
+        if args.bgs_metadata:
+            summary = compare_bgs(args.bgs_metadata, args.images_root or args.bgs_metadata.parent,
+                                  args.output)
+        else:
+            if args.images_root:
+                parser.error("--images-root requires --bgs-metadata")
+            summary = prepare_dataset(args.manifest, args.output, seed=args.seed)
     except (ValueError, OSError, csv.Error) as exc:
         parser.error(str(exc))
     print(json.dumps(summary, indent=2))

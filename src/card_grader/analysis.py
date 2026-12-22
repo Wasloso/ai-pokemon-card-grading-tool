@@ -69,8 +69,9 @@ def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_stat
 
     regions = extract_edge_regions(image, matrix)
 
-    directory = output / "edge_whitening"
-    directory.mkdir()
+    if output is not None:
+        directory = output / "edge_whitening"
+        directory.mkdir()
 
     for name, region in regions.items():
         result = detect_edge_whitening(region, matrix, name, layout=layout,
@@ -84,18 +85,17 @@ def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_stat
             geometry_status=geometry_status,
         )
 
-        crop_path = directory / f"{name}.png"
-
-        Image.fromarray(region.crop.image).save(crop_path)
-
+        if output is not None:
+            crop_path = directory / f"{name}.png"
+            Image.fromarray(region.crop.image).save(crop_path)
+            entry["file"] = crop_path.relative_to(output).as_posix()
         entry.update(
-            file=crop_path.relative_to(output).as_posix(),
             bounds=region.crop.bounds,
             clipped=region.crop.clipped,
             boundary_fit=region.boundary_fit,
         )
 
-        if entry["status"] != "unavailable":
+        if output is not None and entry["status"] != "unavailable":
             mask_path = directory / f"{name}_mask.png"
             preview_path = directory / f"{name}_preview.png"
 
@@ -137,10 +137,10 @@ def _edge_whitening_report(image, rectified, matrix, layout, side, geometry_stat
     report["damage_metrics"] = summarize_damage(report["regions"], kind="edge")
     return report
 
-# Analyze an image, export artifacts to a new directory and return report JSON
+# Pass output=None for in-memory measurements without artifact paths.
 def analyze_card(
     image_path: Path,
-    output: Path,
+    output: Path | None,
     *,
     side: str | None = None,
     source_corners: Sequence[float] | np.ndarray | None = None,
@@ -174,7 +174,10 @@ def analyze_card(
         raise ValueError("Supply either a predictor or a model path, not both")
 
     image_path = Path(image_path)
-    output = Path(output)
+    if output is not None:
+        output = Path(output)
+    elif export_damage_regions:
+        raise ValueError("An output directory is required to export damage masks")
     image = load_image(image_path)
     detection = {"path": ("manual" if source_corners is not None else "unknown")}
 
@@ -301,53 +304,55 @@ def analyze_card(
         except Exception as exc:
             raise WearAnalysisError(str(exc)) from exc
 
-    output.mkdir(parents=True, exist_ok=False)
-
-    overlay = image.copy()
-    points = np.rint(corners).astype(np.int32)
-
-    cv2.polylines(
-        overlay,
-        [points],
-        True,
-        (255, 0, 0),
-        3,
-    )
-
-    for point in points:
-        cv2.circle(
-            overlay,
-            tuple(point),
-            6,
-            (255, 0, 0),
-            -1,
-        )
-
-    Image.fromarray(overlay).save(output / "outline.png")
-    Image.fromarray(rectified).save(output / "rectified.png")
-
-    # Include original pixels outside the estimated outline for inspection
-    # This is only a preview, never the image used for centering
+    # Batch comparisons need the same measurements without image exports.
     padding = 24
-    translation = np.array([[1, 0, padding], [0, 1, padding], [0, 0, 1]], dtype=float)
-    height, width = rectified.shape[:2]
-    preview = cv2.warpPerspective(
-        image, translation @ matrix, (width + 2 * padding, height + 2 * padding)
-    )
+    if output is not None:
+        output.mkdir(parents=True, exist_ok=False)
 
-    Image.fromarray(preview).save(output / "rectified_clean_preview.png")
+        overlay = image.copy()
+        points = np.rint(corners).astype(np.int32)
 
-    if show_centering:
-        Image.fromarray(
-            draw_centering(preview, centering, padding=padding)).save(output / "centering_preview.png"
+        cv2.polylines(
+            overlay,
+            [points],
+            True,
+            (255, 0, 0),
+            3,
         )
 
-    cv2.rectangle(preview, (padding, padding),
-                  (padding + width - 1, padding + height - 1), (255, 0, 0), 2)
-    Image.fromarray(preview).save(output / "rectified_preview.png")
+        for point in points:
+            cv2.circle(
+                overlay,
+                tuple(point),
+                6,
+                (255, 0, 0),
+                -1,
+            )
 
-    if show_centering:
-        Image.fromarray(draw_centering(rectified, centering)).save(output / "centering.png")
+        Image.fromarray(overlay).save(output / "outline.png")
+        Image.fromarray(rectified).save(output / "rectified.png")
+
+        # Include original pixels outside the estimated outline for inspection
+        # This is only a preview, never the image used for centering
+        translation = np.array([[1, 0, padding], [0, 1, padding], [0, 0, 1]], dtype=float)
+        height, width = rectified.shape[:2]
+        preview = cv2.warpPerspective(
+            image, translation @ matrix, (width + 2 * padding, height + 2 * padding)
+        )
+
+        Image.fromarray(preview).save(output / "rectified_clean_preview.png")
+
+        if show_centering:
+            Image.fromarray(
+                draw_centering(preview, centering, padding=padding)).save(output / "centering_preview.png"
+            )
+
+        cv2.rectangle(preview, (padding, padding),
+                      (padding + width - 1, padding + height - 1), (255, 0, 0), 2)
+        Image.fromarray(preview).save(output / "rectified_preview.png")
+
+        if show_centering:
+            Image.fromarray(draw_centering(rectified, centering)).save(output / "centering.png")
 
     report = {
         "scope": "geometry_and_corner_regions",
@@ -369,13 +374,11 @@ def analyze_card(
     }
 
     for name, region in regions.items():
-        filename = f"{name}.png"
-        Image.fromarray(region.image).save(output / filename)
-        report["regions"][name] = {
-            "file": filename,
-            "bounds": region.bounds,
-            "clipped": region.clipped,
-        }
+        report["regions"][name] = {"bounds": region.bounds, "clipped": region.clipped}
+        if output is not None:
+            filename = f"{name}.png"
+            Image.fromarray(region.image).save(output / filename)
+            report["regions"][name]["file"] = filename
 
     if export_damage_regions and damage_regions is not None:
         mask_dir = output / "damage_masks"
@@ -427,8 +430,9 @@ def analyze_card(
             assert damage_regions is not None
             whitening["reason"] = None
 
-            output_dir = output / "whitening"
-            output_dir.mkdir()
+            if output is not None:
+                output_dir = output / "whitening"
+                output_dir.mkdir()
 
             for name, region in damage_regions.items():
                 result = detect_corner_whitening(region, layout=layout, version=corner_whitening_version, slab=slab)
@@ -456,7 +460,7 @@ def analyze_card(
                     reasons.append("large_bright_region_possible_reflection")
                 entry["review_reasons"] = reasons
                 entry["provisional"] = bool(reasons)
-                if entry["status"] == "measured":
+                if output is not None and entry["status"] == "measured":
                     mask_path = output_dir / f"{name}_mask.png"
                     preview_path = output_dir / f"{name}_preview.png"
                     Image.fromarray(result.mask.astype(np.uint8) * 255).save(mask_path)
@@ -489,5 +493,6 @@ def analyze_card(
         report["damage_severity"] = assess_damage_severity(report)
 
     serialized = json.dumps(report, indent=2)
-    (output / "report.json").write_text(serialized, encoding="utf-8")
+    if output is not None:
+        (output / "report.json").write_text(serialized, encoding="utf-8")
     return json.loads(serialized)

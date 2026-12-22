@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from card_grader.calibration_dataset import MANIFEST_COLUMNS, prepare_dataset
+from card_grader.calibration_dataset import MANIFEST_COLUMNS, compare_bgs, compare_bgs_reports, prepare_dataset
 from card_grader.grading_engine import REGIONS
 from card_grader.grading_standards import DEFAULT_GRADING_STANDARDS
 
@@ -190,6 +190,47 @@ class TestCalibrationDataset(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already exists"):
             self.run_rows(self.row(actual_grade="10"))
         self.assertEqual((self.output / "cards.csv").read_bytes(), original)
+
+
+    def test_bgs_preview_separates_labels_and_length_blockers(self):
+        front, back = face("front"), face("back")
+        front["centering"]["provisional"] = True
+        back["damage_severity"]["edges"]["regions"]["top"].update(
+            observed_level=4, limiting_metrics=["damaged_length_mm"],
+            measurements={"damaged_length_mm": 1.3})
+        back["edge_whitening"]["regions"]["top"]["damage_metrics"]["components"] = [
+            {"length_mm": .7}, {"length_mm": .6}]
+        labels = dict(card_id="BGS_001", grade="7", centering="9.5", corners="8", edges="6")
+        row = compare_bgs_reports([back, front], labels)
+        self.assertEqual(row["strict_status"], "incomplete")
+        self.assertTrue(row["used_review_preview"])
+        self.assertEqual(row["card_status"], "below_modeled_range")
+        self.assertIsNone(row["edges_delta"])
+        self.assertEqual(row["edges_actual"], 6)
+        self.assertEqual(row["corners_delta"], 2)
+        self.assertIn("back edges top damaged_length_mm", row["below_range_causes"])
+        self.assertEqual(json.loads(row["blockers"])[0]["longest_component_mm"], .7)
+        other = compare_bgs_reports([front, back], dict(labels, edges="10"))
+        self.assertEqual(other["blockers"], row["blockers"])
+
+    def test_bgs_no_estimate_for_missing_side(self):
+        labels = dict(card_id="BGS_002", grade="9", centering="9", corners="9", edges="9")
+        for reports in ([], [face("front")]):
+            row = compare_bgs_reports(reports, labels)
+            self.assertEqual(row["card_status"], "incomplete")
+            self.assertIsNone(row["corners_delta"])
+            self.assertFalse(row["below_range_causes"])
+
+    def test_bgs_metadata_guards(self):
+        for name in ("front.png", "back.png"):
+            (self.root / name).touch()
+        header = "card_id,grade,centering,corners,edges,front_path,back_path"
+        for record in ("x,9,9,9,9,front.png,front.png", "x,9,9,9,9.3,front.png,back.png",
+                       "x,9,,9,9,front.png,back.png"):
+            self.manifest.write_text(header + "\n" + record, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                compare_bgs(self.manifest, self.root, self.output)
+            self.assertFalse(self.output.exists())
 
 
 if __name__ == "__main__":
