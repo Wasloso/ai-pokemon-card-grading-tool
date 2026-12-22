@@ -221,6 +221,44 @@ class TestCalibrationDataset(unittest.TestCase):
             self.assertIsNone(row["corners_delta"])
             self.assertFalse(row["below_range_causes"])
 
+    def test_bgs_damage_export_preserves_components_and_missing_data(self):
+        from unittest.mock import patch
+        from card_grader.geometry import CardOutlineNotFoundError
+
+        self.manifest.write_text(
+            "card_id,grade,centering,corners,edges,front_path,back_path\n"
+            "x,9,9,9,8.5,f.png,b.png\ny,8,9,8,8,ff.png,bb.png\n", encoding="utf-8")
+        for path in ("f.png", "b.png", "ff.png", "bb.png"):
+            (self.root / path).touch()
+        front = face("front")
+        front["edge_whitening"]["regions"]["top"]["damage_metrics"].update(
+            analysis_area_mm2=40, evaluated_area_mm2=40, damage_area_mm2=2,
+            damage_ratio=.05, largest_component_mm2=1.5, max_damage_depth_mm=.3,
+            component_count=2, components=[{"length_mm": .7}, {"length_mm": .6}],
+            damaged_length_mm=1.1)
+        with patch("card_grader.analysis.analyze_card", side_effect=[
+                front, face("back"), front, CardOutlineNotFoundError("missing")]):
+            compare_bgs(self.manifest, self.root, self.output)
+        rows = self.read("bgs_damage.csv")
+        self.assertEqual(len(rows), 4)
+        values = {(r["card_id"], r["kind"]): r for r in rows}
+        edges = values["x", "edges"]
+        self.assertEqual(edges["subgrade_actual"], "8.5")
+        self.assertEqual(edges["component_count"], "2")
+        self.assertEqual(edges["affected_regions"], "1")
+        self.assertEqual(edges["longest_component_mm"], "0.7")
+        self.assertEqual(edges["damaged_length_mm"], "1.1")
+        self.assertAlmostEqual(float(edges["damage_ratio"]), 2 / 180)
+        self.assertEqual(values["x", "corners"]["longest_component_mm"], "")
+        self.assertEqual(float(edges["back_longest_component_mm"]), 0)
+        missing = values["y", "edges"]
+        self.assertEqual(missing["front_component_count"], "2")
+        self.assertEqual(missing["component_count"], "")
+        self.assertEqual(missing["metrics_complete"], "False")
+        regions = self.read("bgs_regions.csv")
+        self.assertEqual(len(regions), 32)
+        self.assertEqual(sum(r["reason"] == "outline_missing" for r in regions), 8)
+
     def test_bgs_metadata_guards(self):
         for name in ("front.png", "back.png"):
             (self.root / name).touch()

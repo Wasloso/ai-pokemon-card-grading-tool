@@ -371,6 +371,70 @@ def compare_bgs_reports(reports, labels):
     return result
 
 
+def _damage_totals(rows):
+    """Aggregate only complete regions. Count components within their own ROI."""
+    complete = sum(row["metrics_complete"] for row in rows)
+    totals = dict(complete_regions=complete, metrics_complete=complete == len(rows))
+    totals.update(dict.fromkeys((*METRICS, "affected_regions", "longest_component_mm")))
+    if complete != len(rows):
+        return totals
+    for key in ("analysis_area_mm2", "evaluated_area_mm2", "damage_area_mm2", "component_count"):
+        totals[key] = sum(row[key] for row in rows)
+    totals["coverage"] = totals["evaluated_area_mm2"] / totals["analysis_area_mm2"]
+    totals["damage_ratio"] = totals["damage_area_mm2"] / totals["evaluated_area_mm2"]
+    totals["affected_regions"] = sum(row["component_count"] > 0 for row in rows)
+    for key in ("largest_component_mm2", "max_damage_depth_mm"):
+        totals[key] = max(row[key] for row in rows)
+    if rows[0]["kind"] == "edges":
+        totals["damaged_length_mm"] = sum(row["damaged_length_mm"] for row in rows)
+        if all(row["longest_component_mm"] is not None for row in rows):
+            totals["longest_component_mm"] = max(row["longest_component_mm"] for row in rows)
+    return totals
+
+
+def _bgs_damage_rows(reports, comparison):
+    """One paired observation per criterion, plus all expected front/back regions."""
+    faces = {report["card_side"]: report for report in reports}
+    summaries, regions = [], []
+    for kind, names in REGIONS.items():
+        identity = dict(card_id=comparison["card_id"], kind=kind)
+        summary = dict(**identity, subgrade_actual=comparison[kind + "_actual"],
+                       estimate_status=comparison[kind + "_status"],
+                       subgrade_estimate=comparison[kind + "_estimate"],
+                       strict_card_status=comparison["strict_status"],
+                       used_review_preview=comparison["used_review_preview"])
+        paired = []
+        for side in ("front", "back"):
+            face = faces.get(side, {})
+            section = _mapping(face.get("whitening" if kind == "corners" else "edge_whitening"))
+            severity = _mapping(_mapping(face.get("damage_severity")).get(kind))
+            current = []
+            for name in names:
+                entry = _mapping(_mapping(section.get("regions")).get(name))
+                row = _region_row(identity["card_id"], side, kind, name, section, entry,
+                                  _mapping(_mapping(severity.get("regions")).get(name)), "effective")
+                row["card_id"] = row.pop("sample_id")
+                row["geometry_status"] = face.get("geometry_status")
+                row["layout"] = _mapping(face.get("layout_assessment")).get("candidate")
+                row["reason"] = (entry.get("reason") or section.get("reason")
+                                 if face else "outline_missing")
+                row["longest_component_mm"] = None
+                if kind == "edges" and row["metrics_complete"]:
+                    components = _mapping(entry.get("damage_metrics")).get("components")
+                    if isinstance(components, list) and len(components) == row["component_count"]:
+                        lengths = [_mapping(c).get("length_mm") for c in components]
+                        if all(_number(length) for length in lengths):
+                            row["longest_component_mm"] = max(lengths, default=0.)
+                current.append(row)
+            summary.update({side + "_" + key: value
+                            for key, value in _damage_totals(current).items()})
+            paired.extend(current)
+        summary.update(_damage_totals(paired))
+        summaries.append(summary)
+        regions.extend(paired)
+    return summaries, regions
+
+
 def compare_bgs(metadata, images_root, output):
     """Evaluate the paired photo layout of metadata.csv without training on labels."""
     from card_grader.analysis import analyze_card
@@ -411,7 +475,7 @@ def compare_bgs(metadata, images_root, output):
     if not rows:
         raise ValueError("No BGS samples")
 
-    comparisons = []
+    comparisons, damage, regions = [], [], []
     for row, images in rows:
         reports, missing = [], []
         for side, path in images.items():
@@ -426,12 +490,17 @@ def compare_bgs(metadata, images_root, output):
             raise ValueError(f"Card {row['card_id']}: {exc}") from exc
         comparison["outline_missing"] = ",".join(missing)
         comparisons.append(comparison)
+        summaries, entries = _bgs_damage_rows(reports, comparison)
+        damage.extend(summaries)
+        regions.extend(entries)
 
     output.mkdir(parents=True, exist_ok=False)
-    with (output / "bgs_comparison.csv").open("x", encoding="utf-8", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(comparisons[0]))
-        writer.writeheader()
-        writer.writerows(comparisons)
+    for filename, table in (("bgs_comparison.csv", comparisons), ("bgs_damage.csv", damage),
+                            ("bgs_regions.csv", regions)):
+        with (output / filename).open("x", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(table[0]))
+            writer.writeheader()
+            writer.writerows(table)
     return {kind: dict(Counter(r[kind + "_status"] for r in comparisons))
             for kind in ("card", "centering", "corners", "edges")}
 
