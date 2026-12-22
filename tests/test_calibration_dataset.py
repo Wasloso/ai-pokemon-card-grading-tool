@@ -221,6 +221,24 @@ class TestCalibrationDataset(unittest.TestCase):
             self.assertIsNone(row["corners_delta"])
             self.assertFalse(row["below_range_causes"])
 
+    def test_spearman_ties_and_constant_measurements(self):
+        from card_grader.calibration_dataset import _rank_summary
+        pairs = [(0, 10), (0, 10), (2, 9), (3, 8), (4, 7)]
+        result = _rank_summary(pairs, seed=3, draws=100)
+        self.assertAlmostEqual(result["spearman_rho"], -1)
+        self.assertEqual(result["n_grade_ge_8_5"], 3)
+        self.assertEqual(result, _rank_summary(pairs, seed=3, draws=100))
+        self.assertIsNone(_rank_summary([(0, 8), (0, 9), (0, 10)], 1)["spearman_rho"])
+        self.assertIsNone(_rank_summary([], 1)["ci95_low"])
+
+    def test_bgs_duplicate_criterion_rejected(self):
+        from card_grader.calibration_dataset import analyze_bgs_damage
+        self.manifest.write_text("card_id,kind,metrics_complete,subgrade_actual\n"
+                                 "A,edges,False,9\na,edges,True,9\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            analyze_bgs_damage(self.manifest, self.output)
+        self.assertFalse(self.output.exists())
+
     def test_bgs_damage_export_preserves_components_and_missing_data(self):
         from unittest.mock import patch
         from card_grader.geometry import CardOutlineNotFoundError
@@ -258,6 +276,16 @@ class TestCalibrationDataset(unittest.TestCase):
         regions = self.read("bgs_regions.csv")
         self.assertEqual(len(regions), 32)
         self.assertEqual(sum(r["reason"] == "outline_missing" for r in regions), 8)
+
+        from card_grader.calibration_dataset import analyze_bgs_damage
+        target = self.root / "stats"
+        summary = analyze_bgs_damage(self.output / "bgs_damage.csv", target)
+        self.assertEqual(summary["edges"], {"complete": 1, "excluded": 1})
+        stats = self.read("bgs_correlations.csv", target)
+        self.assertEqual(len(stats), 42)
+        self.assertTrue(all(r["n"] == "1" and r["spearman_rho"] == "" for r in stats))
+        with self.assertRaisesRegex(ValueError, "new output"):
+            analyze_bgs_damage(self.output / "bgs_damage.csv", target)
 
     def test_bgs_metadata_guards(self):
         for name in ("front.png", "back.png"):

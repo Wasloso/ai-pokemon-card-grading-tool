@@ -1,6 +1,7 @@
 """Prepare labeled measurements for future calibration; never change the grade rules.
 
 With --bgs-metadata, compare paired photos and labels in bgs_comparison.csv.
+With --bgs-damage, compute rank correlations from existing measurements.
 Otherwise use a CSV manifest with one row per capture/session and real numeric grade.
 Report paths are resolved relative to the manifest. A paired export or two
 single-side exports are supported. Output is a new directory of CSV tables.
@@ -14,6 +15,8 @@ import hashlib
 import json
 from math import isfinite
 from pathlib import Path
+from random import Random
+from statistics import correlation
 
 from card_grader.grading_engine import REGIONS, estimate_grades, reports_from_payload
 from card_grader.grading_standards import DEFAULT_GRADING_STANDARDS
@@ -505,11 +508,107 @@ def compare_bgs(metadata, images_root, output):
             for kind in ("card", "centering", "corners", "edges")}
 
 
+_DAMAGE_FEATURES = ("component_count", "affected_regions", "damage_area_mm2",
+                    "damage_ratio", "largest_component_mm2", "max_damage_depth_mm")
+
+
+def _spearman(values, grades):
+    # Python 3.12 assigns average ranks to ties, including clean regions.
+    if len(values) < 3 or len(set(values)) < 2 or len(set(grades)) < 2:
+        return None
+    return correlation(values, grades, method="ranked")
+
+
+def _rank_summary(pairs, seed, draws=2000):
+    values = [x for x, _ in pairs]
+    grades = [y for _, y in pairs]
+    rho = _spearman(values, grades)
+    samples = []
+    if rho is not None:
+        # Resample whole cards, keeping a subgrade paired with its measurements.
+        rng = Random(seed)
+        for _ in range(draws):
+            x, y = zip(*rng.choices(pairs, k=len(pairs)))
+            estimate = _spearman(x, y)
+            if estimate is not None:
+                samples.append(estimate)
+    low = high = None
+    if len(samples) >= .95 * draws:
+        samples.sort()
+        low, high = (samples[round(q * (len(samples) - 1))] for q in (.025, .975))
+    high_grades = [(x, y) for x, y in pairs if y >= 8.5]
+    return dict(n=len(pairs), nonzero=sum(x > 0 for x in values),
+                distinct_grades=len(set(grades)), spearman_rho=rho,
+                bootstrap_valid=len(samples), bootstrap_draws=draws,
+                ci95_low=low, ci95_high=high, n_grade_ge_8_5=len(high_grades),
+                rho_grade_ge_8_5=_spearman([x for x, _ in high_grades],
+                                          [y for _, y in high_grades]))
+
+
+def analyze_bgs_damage(source: Path, output: Path, *, seed=42):
+    """Compare measured damage with BGS subgrades on the same cards across sides."""
+    if output.exists():
+        raise ValueError("Choose a new output directory")
+    groups = {kind: {} for kind in REGIONS}
+    seen = set()
+    with source.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        fields = reader.fieldnames or []
+        required = {"card_id", "kind", "metrics_complete", "subgrade_actual"}
+        if not required <= set(fields) or len(set(fields)) != len(fields):
+            raise ValueError("Invalid BGS damage columns")
+        for row in reader:
+            if None in row or None in row.values():
+                raise ValueError(f"Malformed row on line {reader.line_num}")
+            card, kind = row["card_id"].strip().casefold(), row["kind"]
+            if not card or kind not in groups or (card, kind) in seen:
+                raise ValueError(f"Invalid or duplicate card/criterion on line {reader.line_num}")
+            seen.add((card, kind))
+            if row["metrics_complete"] == "False":
+                continue
+            if row["metrics_complete"] != "True":
+                raise ValueError(f"Invalid completeness flag on line {reader.line_num}")
+            grade = _bgs_label(row["subgrade_actual"], kind)
+            groups[kind][card] = (row, grade)
+    if not seen:
+        raise ValueError("No BGS samples")
+    results = []
+    for kind, cards in groups.items():
+        metrics = _DAMAGE_FEATURES
+        if kind == "edges":
+            metrics += ("damaged_length_mm", "longest_component_mm")
+        for side, prefix in (("both", ""), ("front", "front_"), ("back", "back_")):
+            for metric in metrics:
+                pairs = []
+                column = prefix + metric
+                for card in sorted(cards):
+                    row, grade = cards[card]
+                    if column not in row:
+                        raise ValueError(f"Missing column {column}")
+                    if not row[column].strip():
+                        continue
+                    value = float(row[column])
+                    if not _number(value):
+                        raise ValueError(f"Invalid {column} for {card}")
+                    pairs.append((value, grade))
+                results.append(dict(kind=kind, side=side, metric=metric,
+                                    complete_cards=len(cards), seed=seed,
+                                    **_rank_summary(pairs, seed)))
+    output.mkdir(parents=True, exist_ok=False)
+    with (output / "bgs_correlations.csv").open("x", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(results[0]))
+        writer.writeheader()
+        writer.writerows(results)
+    return {kind: {"complete": len(cards), "excluded": sum(k == kind for _, k in seen) - len(cards)}
+            for kind, cards in groups.items()}
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--manifest", type=Path)
     source.add_argument("--bgs-metadata", type=Path, help="Compare paired photos against BGS labels")
+    source.add_argument("--bgs-damage", type=Path, help="Analyze exported bgs_damage.csv")
     parser.add_argument("--images-root", type=Path, help="Base directory for BGS front_path and back_path")
     parser.add_argument("--output", type=Path, required=True, help="New output directory")
     parser.add_argument("--seed", type=int, default=42)
@@ -521,7 +620,10 @@ def main():
         else:
             if args.images_root:
                 parser.error("--images-root requires --bgs-metadata")
-            summary = prepare_dataset(args.manifest, args.output, seed=args.seed)
+            if args.bgs_damage:
+                summary = analyze_bgs_damage(args.bgs_damage, args.output, seed=args.seed)
+            else:
+                summary = prepare_dataset(args.manifest, args.output, seed=args.seed)
     except (ValueError, OSError, csv.Error) as exc:
         parser.error(str(exc))
     print(json.dumps(summary, indent=2))
