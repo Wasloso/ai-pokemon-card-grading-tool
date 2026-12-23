@@ -114,3 +114,24 @@ def test_cli_monochrome_not_silver(tmp_path):
     assert report["regions"] == {}
     assert not (out / "whitening").exists()
     
+
+def test_slab_foil_filter_preserves_neutral_and_large_chips():
+    image, matrix = front_card("silver", background=20, color=(125, 125, 125))
+    region = extract_damage_regions(image, matrix)["top_left"]
+    rgb = region.crop.image.copy()
+    y, x = np.indices(region.card_mask.shape)
+    rgb[(x % 10 < 2) & (y % 10 < 2) & region.reference_mask] = 170
+    rgb[19:22, 50:53] = (195, 212, 220)
+    rgb[19:22, 80:83] = 195
+    rgb[19:23, 100:107] = (195, 212, 220)
+    region = replace(region, crop=replace(region.crop, image=rgb))
+    result = detect_corner_whitening(region, layout="silver", version="v2", slab=True)
+    raw = detect_corner_whitening(region, layout="silver", version="v2")
+    assert raw.mask[19:22, 50:53].all()
+    assert not result.mask[19:22, 50:53].any()
+    assert result.mask[19:22, 80:83].all()
+    assert result.mask[19:23, 100:107].all()
+    assert result.metrics["slab_artifact_excluded_pixels"] >= 9
+    rgb[region.reference_mask] = 125
+    isolated = detect_corner_whitening(region, layout="silver", version="v2", slab=True)
+    assert isolated.mask[19:22, 50:53].all()

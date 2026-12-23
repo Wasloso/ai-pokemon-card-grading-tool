@@ -287,6 +287,39 @@ class TestCalibrationDataset(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "new output"):
             analyze_bgs_damage(self.output / "bgs_damage.csv", target)
 
+    def test_front_review_uses_exact_pixels_and_escapes_ids(self):
+        from base64 import b64decode
+        from io import BytesIO
+        from PIL import Image
+        from card_grader.front_review import review_items, write_review
+
+        source = self.root / "source.png"
+        Image.new("RGB", (120, 120), (20, 50, 100)).save(source)
+        mask = Image.new("L", (10, 10))
+        for point in [(1, 1), (2, 2), (8, 8)]:
+            mask.putpixel(point, 255)
+        mask.save(self.root / "mask.png")
+        components = [dict(id=1, source_bounds=[41, 31, 43, 33], candidate_pixels=2, area_mm2=.02),
+                      dict(id=2, source_bounds=[48, 38, 49, 39], candidate_pixels=1, area_mm2=.01)]
+        entry = dict(mask="mask.png", damage_metrics=dict(components=components))
+        report = dict(layout_assessment=dict(candidate="yellow"),
+                      regions=dict(top_left=dict(bounds=[40, 30, 50, 40])),
+                      whitening=dict(regions=dict(top_left=entry)))
+        items = list(review_items("<bad>", source, self.root, report))
+        self.assertEqual(len(items), 2)
+        for item in items:
+            with Image.open(BytesIO(b64decode(item["marked"].split(",")[1]))) as im:
+                self.assertEqual(dict((rgb, n) for n, rgb in im.getcolors())[(255, 0, 100)],
+                                 item["pixels"])
+        target = self.root / "review.html"
+        write_review(target, items, 1)
+        html = target.read_text(encoding="utf-8")
+        self.assertNotIn("<bad>", html)
+        self.assertIn("&lt;bad&gt;", html)
+        components[0]["candidate_pixels"] = 4
+        with self.assertRaisesRegex(ValueError, "coordinates"):
+            list(review_items("x", source, self.root, report))
+
     def test_bgs_metadata_guards(self):
         for name in ("front.png", "back.png"):
             (self.root / name).touch()

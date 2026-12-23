@@ -159,6 +159,49 @@ def _silver_seed_mask(region, white, scale):
     return (white >= threshold) & ~_silver_glare_mask(region, white, scale, median)
 
 
+def _front_glints(region, mask, white, value, evaluated, scale):
+    """Flag small, tinted highlights on textured fronts or a repeating rim."""
+    rejected = np.zeros_like(mask)
+    ref = white[region.reference_mask]
+    if not mask.any() or ref.size < 64:
+        return rejected
+    median, high = np.percentile(ref, [50, 99])
+    textured = False
+    if high - median >= 25:
+        flecks = region.reference_mask & (white >= median + 25)
+        _, _, stats, _ = cv2.connectedComponentsWithStats(flecks.astype(np.uint8), connectivity=8)
+        textured = np.count_nonzero(stats[1:, cv2.CC_STAT_AREA] >= 2) >= 5
+
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    radius = max(12, round(45 * scale))
+    for i in range(1, count):
+        x, y, w, h, area = map(int, stats[i])
+        if area > max(4, 12 * scale**2) or max(w, h) > max(3, 5 * scale):
+            continue
+        box = np.s_[y:y+h, x:x+w]
+        component = labels[box] == i
+        core = white[box][component]
+        tint = value[box][component] - core
+        # Protect near-neutral cores and strong isolated white chips.
+        peak = core.max()
+        if peak >= 220 or tint.min() < 12:
+            continue
+        if textured and peak <= high + 45:
+            rejected[box] |= component
+            continue
+        # A run of equally bright, strongly tinted pixels along the rim
+        # can survive the local-contrast check as several tiny fragments.
+        if tint.min() < 40 or area > 6 or not region.boundary_mask[box][component].any():
+            continue
+        near = np.s_[max(0, y-radius):y+h+radius, max(0, x-radius):x+w+radius]
+        peers = evaluated[near] & (white[near] >= peak - 10)
+        if peers.sum() >= 4 * area:
+            _, _, groups, _ = cv2.connectedComponentsWithStats(peers.astype(np.uint8), connectivity=8)
+            if np.count_nonzero(groups[1:, cv2.CC_STAT_AREA] >= 2) >= 3:
+                rejected[box] |= component
+    return rejected
+
+
 def _slab_artifacts(region: DamageRegion, candidates: np.ndarray, layout: str,
                     evaluated: np.ndarray) -> np.ndarray:
     """Find edge halos and diffuse colour shifts in an assembled V2 mask."""
@@ -200,7 +243,10 @@ def _slab_artifacts(region: DamageRegion, candidates: np.ndarray, layout: str,
         seeds &= _silver_seed_mask(region, white, scale) | ~supported
     adjacent = cv2.dilate(seeds.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
     retained = seeds | (candidates & adjacent & (contrast >= 6))
-    return candidates & ~_components(retained, 2)
+    retained = _components(retained, 2)
+    if layout in {"yellow", "silver"}:
+        retained &= ~_front_glints(region, retained, white, value, evaluated, scale)
+    return candidates & ~retained
 
 
 def _filter_candidates(region, layout, slab, evaluated, base, expansion, micro):

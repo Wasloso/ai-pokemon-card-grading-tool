@@ -243,3 +243,16 @@ def test_silver_slab_gradient_requires_unclipped_reference():
     assert evaluate(image, layout="silver").metrics["status"] != "measured"
     image[:, ::2] = 255
     assert evaluate(image, layout="silver", slab=True).metrics["status"] != "measured"
+
+
+def test_slab_yellow_repeating_tinted_rim_keeps_isolated_chip():
+    image = sample((205, 165, 35))
+    for x in (280, 290, 300, 310, 320, 520):
+        image[61:62, x:x+2] = (232, 231, 175)
+    image[61:62, 330:332] = 245
+    result = evaluate(image, layout="yellow", version="v2", slab=True)
+    raw = evaluate(image, layout="yellow", version="v2")
+    assert raw.mask.sum() == 14
+    assert result.mask.sum() == 4
+    assert result.metrics["slab_artifact_excluded_pixels"] == 10
+    assert sum(s["candidate_pixels"] for s in result.metrics["segments"]) == 4
