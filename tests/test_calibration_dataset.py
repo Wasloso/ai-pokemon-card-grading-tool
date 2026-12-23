@@ -320,6 +320,46 @@ class TestCalibrationDataset(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "coordinates"):
             list(review_items("x", source, self.root, report))
 
+    def test_damage_review_preserves_empty_regions_and_native_coordinates(self):
+        from card_grader.damage_review import audit_items, write_audit
+        from card_grader.edge_regions import extract_edge_regions
+        from base64 import b64decode
+        from io import BytesIO
+        import numpy as np
+        from PIL import Image
+
+        rgb = np.full((1000, 800, 3), 90, dtype=np.uint8)
+        source = self.root / "source.png"
+        Image.fromarray(rgb).save(source)
+        matrix = np.array([[1., 0, -80], [0, 1., -60], [0, 0, 1.]])
+        edges = extract_edge_regions(rgb, matrix)
+        entries = {}
+        for name in ("left", "top"):
+            band = edges[name].analysis_mask
+            mask = np.zeros_like(band, dtype=np.uint8)
+            if name == "left":
+                y, x = np.argwhere(band)[50]
+                mask[y, x] = 255
+            Image.fromarray(mask).save(self.root / f"{name}.png")
+            entries[name] = dict(status="measured", mask=f"{name}.png",
+                                 candidate_pixels=int((mask > 0).sum()), analysis_pixels=int(band.sum()))
+        report = dict(card_side="front", homography=matrix.tolist(), layout_assessment={"candidate":"yellow"},
+                      edge_whitening=dict(regions=entries), whitening=dict(regions={}))
+        items = list(audit_items("</script>", source, self.root, report))
+        self.assertEqual(len(items), 2)
+        left = next(i for i in items if i["region"] == "left")
+        self.assertTrue(left["rotated"])
+        with Image.open(BytesIO(b64decode(left["band"].split(",")[1]))) as image:
+            yy, xx = np.argwhere(np.asarray(image) == 255)[0]
+            self.assertEqual((left["box"][2]-1-yy, left["box"][1]+xx),
+                             (left["box"][0]+x, left["box"][1]+y))
+        path = self.root / "audit.html"
+        write_audit(path, items, 1)
+        self.assertEqual(path.read_text(encoding="utf-8").count("</script>"), 1)
+        entries["left"]["candidate_pixels"] = 0
+        with self.assertRaisesRegex(ValueError, "mask mismatch"):
+            list(audit_items("x", source, self.root, report))
+
     def test_bgs_metadata_guards(self):
         for name in ("front.png", "back.png"):
             (self.root / name).touch()

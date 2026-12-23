@@ -1,0 +1,215 @@
+"""Offline inspection of measured front regions and individual back candidates."""
+import hashlib
+import json
+
+import numpy as np
+from PIL import Image
+
+from card_grader.damage_regions import extract_damage_regions
+from card_grader.edge_regions import extract_edge_regions
+from card_grader.front_review import _png, review_items
+from card_grader.images import load_image
+
+
+def audit_items(card, source, directory, report):
+    if report["card_side"] == "back":
+        for item in review_items(card, source, directory, report):
+            yield dict(side="back", **item)
+        return
+    image = load_image(source)
+    matrix = np.asarray(report["homography"])
+    for kind, key, extract in (("corners", "whitening", extract_damage_regions),
+                               ("edges", "edge_whitening", extract_edge_regions)):
+        entries = report[key]["regions"]
+        if not entries:
+            continue
+        for name, region in extract(image, matrix).items():
+            entry = entries.get(name, {})
+            if entry.get("status") != "measured" or not entry.get("mask"):
+                continue
+            with Image.open(directory / entry["mask"]) as file:
+                found = np.asarray(file.convert("L")) > 0
+            band = region.analysis_mask
+            if (band.shape != found.shape or np.any(found & ~band)
+                    or int(band.sum()) != entry["analysis_pixels"]
+                    or int(found.sum()) != entry["candidate_pixels"]):
+                raise ValueError(f"Front mask mismatch for {card} {name}")
+            # One channel stores outside (0), evaluated (128) and detected (255).
+            codes = np.where(found, 255, np.where(band, 128, 0)).astype(np.uint8)
+            turns = int(name in ("left", "right"))
+            yield dict(card=card, side="front", kind=kind, region=name,
+                       layout=report["layout_assessment"]["candidate"],
+                       box=region.crop.bounds, rotated=bool(turns),
+                       original=_png(np.rot90(region.crop.image, turns)),
+                       band=_png(np.rot90(codes, turns)), pixels=int(found.sum()))
+
+
+def write_audit(path, items, total):
+    payload = json.dumps(items, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+    fingerprint = hashlib.sha256(payload.encode()).hexdigest()
+    with path.open("x", encoding="utf-8") as out:
+        out.write(_PAGE)
+        out.write("const batch=" + json.dumps(fingerprint) + ", total=" + str(total) + ";\n")
+        out.write("const rows=" + payload.replace("<", r"\u003c") + ";\n")
+        out.write(_JS)
+
+
+_PAGE = """<!doctype html><html lang="pl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kontrola wybieleń · BGS</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:24px;max-width:1220px;background:#0d141a;color:#ecf2f5;font:15px/1.5 system-ui}
+header,nav,footer,.line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.line{justify-content:space-between}h1,h2,p{margin:5px 0}h1{font-size:24px}h2{font-size:20px}
+p,small{color:#b0c1cf}small{font-size:14px}button,select,.file{background:#1b2a34;color:#edf6fb;border:1px solid #39505e;border-radius:8px;font:inherit;padding:8px 13px;cursor:pointer}
+button:hover,.file:hover,button.active{border-color:#4fe1c0;color:#66ebcb}button:disabled{opacity:.42;cursor:default}
+.primary{background:#67e7c9;color:#082620;font-weight:650}.primary:hover{color:#082620;background:#98ffe3}
+nav,footer{margin:16px 0}main{border:1px solid #354450;background:#15212b;border-radius:14px;padding:18px}
+#view{margin:15px 0;overflow:auto;max-height:58vh;background:#080e13;border-radius:8px;display:flex}
+canvas{margin:auto;image-rendering:pixelated;flex:none;display:block}progress{width:100%;height:7px;accent-color:#58d6bc}
+#state{color:#70edcd}#note{color:#ffcf80}#choices{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+[hidden]{display:none!important}@media(max-width:600px){body{padding:10px}main{padding:10px}button,select{padding:7px}}
+</style><body>
+<header><h1>Kontrola wybieleń</h1><div><label class="file">Wczytaj JSON<input hidden id="load" type="file" accept=".json"></label>
+<button id="save" class="primary">Pobierz JSON</button></div></header>
+<p id="summary"></p><progress id="bar"></progress><p id="note"></p>
+<nav><select id="side" aria-label="Strona"><option value="front">Front · pominięcia</option><option value="back">Rewers · wykrycia</option></select>
+<select id="type" aria-label="Typ"><option value="">Wszystkie regiony</option><option value="corners">Narożniki</option><option value="edges">Krawędzie</option></select>
+<select id="card" aria-label="Karta"></select><button id="pending">Pierwsze bez oceny</button></nav>
+<main><div class="line"><h2 id="title"></h2><span id="index"></span></div>
+<p id="guide"></p><div id="view"><canvas id="photo"></canvas></div>
+<div class="line"><div><label><input id="overlay" type="checkbox" checked> Pokaż wykrycia</label>
+<label id="shade"><input id="dim" type="checkbox" checked> Przyciemnij poza pomiarem</label></div>
+<label>Skala <select id="zoom"><option value="0">Dopasuj</option><option>1</option><option>2</option><option>4</option><option>8</option></select></label></div>
+<div id="choices"></div><p id="state"></p></main>
+<footer><button id="prev">← Wstecz</button><button id="next">Dalej →</button><button id="clear">Cofnij ocenę</button>
+<small>Przed zamknięciem pobierz JSON. Możesz wznowić pracę z częściowego pliku.</small></footer>
+<script>
+"""
+
+_JS = r"""
+const $=id=>document.getElementById(id), canvas=$('photo'), ctx=canvas.getContext('2d');
+const words={top:'Góra',bottom:'Dół',left:'Lewa',right:'Prawa',top_left:'Lewy górny',top_right:'Prawy górny',
+bottom_left:'Lewy dolny',bottom_right:'Prawy dolny'};
+const labels={clear:'Brak pominięć',missed:'Pominięte zużycie',wear:'Widoczne zużycie',reflection:'Odblask lub slab',
+other:'Inny artefakt',uncertain:'Niepewne'};
+const options={front:['clear','uncertain'],back:['wear','reflection','other','uncertain']};
+const key='whitening:'+batch, fronts=rows.filter(r=>r.side==='front').length;
+let answers=rows.map(()=>null), list=[], pos=0, token=0, active=null, original, marked, codes;
+function source(r,x,y){return r.rotated?[r.box[2]-1-y,r.box[1]+x]:[r.box[0]+x,r.box[1]+y]}
+function local(r,p){return r.rotated?[p[1]-r.box[1],r.box[2]-1-p[0]]:[p[0]-r.box[0],p[1]-r.box[1]]}
+function check(a,i){
+ if(a===null)return true;
+ const r=rows[i];
+ if(!a||!Array.isArray(a.points))return false;
+ if(a.label==='missed')return r.side==='front'&&a.points.length>0&&a.points.every(p=>Array.isArray(p)&&p.length===2&&
+ p.every(Number.isInteger)&&p[0]>=r.box[0]&&p[0]<r.box[2]&&p[1]>=r.box[1]&&p[1]<r.box[3]);
+ return options[r.side].includes(a.label)&&!a.points.length;
+}
+function valid(a){return Array.isArray(a)&&a.length===rows.length&&a.every(check)}
+try{const a=JSON.parse(localStorage.getItem(key));if(valid(a))answers=a}catch{}
+function progress(){
+ const done=answers.filter(Boolean).length;
+ $('summary').textContent=total+' kart · '+fronts+' z '+(8*total)+' regionów frontu z pomiarem · '+(rows.length-fronts)+' wykryć na rewersie · oceniono '+done+' / '+rows.length;
+ $('bar').max=rows.length||1;$('bar').value=done;
+}
+function store(){
+ try{localStorage.setItem(key,JSON.stringify(answers))}catch{$('note').textContent='Brak lokalnego zapisu. Pobierz JSON przed zamknięciem.'}
+ progress()
+}
+function draw(){
+ if(active===null)return;
+ const r=rows[active], a=answers[active], front=r.side==='front';
+ ctx.drawImage(!front&&$('overlay').checked?marked:original,0,0);
+ if(front){
+  const im=ctx.getImageData(0,0,canvas.width,canvas.height), d=im.data;
+  for(let i=0;i<d.length;i+=4){
+   if(codes[i]===255&&$('overlay').checked){d[i]=255;d[i+1]=0;d[i+2]=98}
+   if(!codes[i]&&$('dim').checked){d[i]*=.34;d[i+1]*=.34;d[i+2]*=.34}
+  }
+  ctx.putImageData(im,0,0);
+  for(const p of a?.points||[]){
+   const [x,y]=local(r,p);ctx.beginPath();ctx.arc(x+.5,y+.5,3,0,2*Math.PI);
+   ctx.strokeStyle='#02262d';ctx.lineWidth=2;ctx.stroke();ctx.strokeStyle='#51ffe6';ctx.lineWidth=1;ctx.stroke()
+  }
+ }
+ const scale=Number($('zoom').value)||Math.min(6,($('view').clientWidth-2)/canvas.width,innerHeight*.54/canvas.height);
+ canvas.style.width=canvas.width*scale+'px';canvas.style.height=canvas.height*scale+'px';
+ $('state').textContent=a?labels[a.label]+(a.points.length?' · '+a.points.length+' pkt':''):'Bez oceny';
+ $('choices').replaceChildren();
+ for(const label of options[r.side]){
+  const b=document.createElement('button');b.textContent=labels[label];b.classList.toggle('active',a?.label===label);
+  b.onclick=()=>{if(a?.points.length&&!confirm('Usunąć punkty w tym regionie?'))return;
+   answers[active]={label,points:[]};store();draw()};$('choices').append(b)
+ }
+ if(a?.points.length){
+  const b=document.createElement('button');b.textContent='Cofnij punkt';
+  b.onclick=()=>{a.points.pop();if(!a.points.length)answers[active]=null;store();draw()};$('choices').append(b)
+ }
+}
+async function load(src){const img=new Image();img.src=src;await img.decode();return img}
+async function show(){
+ const version=++token;active=null;const i=list[pos],r=rows[i];
+ $('prev').disabled=pos===0;$('next').disabled=pos>=list.length-1;
+ $('choices').replaceChildren();$('state').textContent='';$('index').textContent=list.length?(pos+1)+' / '+list.length:'';
+ canvas.hidden=true;$('guide').textContent='';
+ if(!r){$('title').textContent='Brak pozycji dla tego filtra';return}
+ const front=r.side==='front';
+ $('title').textContent=r.card+' · '+words[r.region]+(front?'':' #'+r.component)+' · '+r.pixels+' px';
+ $('shade').hidden=!front;
+ $('guide').textContent=front?'Kliknij pominięte wybielenie w jasnym pasie. Różowy oznacza wykrycie, turkusowy okrąg oznacza Twój punkt.'+(r.rotated?' Krawędź obrócona o 90° w lewo.':''):
+ 'Oceń jedno wykrycie zaznaczone na różowo. Wyłącz maskę, aby zobaczyć oryginał.';
+ const [base,mask]=await Promise.all([load(r.original),load(front?r.band:r.marked)]);
+ if(token!==version)return;
+ original=base;marked=mask;canvas.width=base.width;canvas.height=base.height;
+ if(front){ctx.drawImage(mask,0,0);codes=ctx.getImageData(0,0,base.width,base.height).data}
+ canvas.style.cursor=front?'crosshair':'default';canvas.hidden=false;active=i;draw();
+ $('view').scrollTo(0,0)
+}
+canvas.onclick=e=>{
+ if(active===null||rows[active].side!=='front')return;
+ const b=canvas.getBoundingClientRect(),x=Math.floor((e.clientX-b.left)*canvas.width/b.width),y=Math.floor((e.clientY-b.top)*canvas.height/b.height);
+ const v=codes[4*(y*canvas.width+x)];
+ if(v!==128){$('state').textContent=v===255?'Ten piksel jest już wykryty.':'Punkt poza obszarem pomiaru.';return}
+ const points=answers[active]?.points||[];
+ const p=source(rows[active],x,y);
+ if(!points.some(q=>q[0]===p[0]&&q[1]===p[1]))points.push(p);
+ answers[active]={label:'missed',points};store();draw()
+};
+function filter(){
+ list=rows.map((r,i)=>i).filter(i=>rows[i].side===$('side').value&&(!$('type').value||rows[i].kind===$('type').value)&&(!$('card').value||rows[i].card===$('card').value));
+ pos=0;show()
+}
+function resetCards(){
+ $('card').replaceChildren(new Option('Wszystkie karty',''));
+ for(const c of new Set(rows.filter(r=>r.side===$('side').value).map(r=>r.card)))$('card').add(new Option(c,c));
+ filter()
+}
+$('side').onchange=resetCards;$('card').onchange=$('type').onchange=filter;
+$('zoom').onchange=$('overlay').onchange=$('dim').onchange=window.onresize=draw;
+$('prev').onclick=()=>{if(pos>0){pos--;show()}};
+$('next').onclick=()=>{if(pos+1<list.length){pos++;show()}};
+$('pending').onclick=()=>{const p=list.findIndex(i=>!answers[i]);if(p<0)return alert('Brak zaległych ocen dla tych filtrów.');pos=p;show()};
+$('clear').onclick=()=>{if(active!==null){answers[active]=null;store();draw()}};
+$('save').onclick=()=>{
+ const data={version:1,batch,items:rows.map(({original,marked,band,...meta},i)=>({...meta,answer:answers[i]}))};
+ const a=document.createElement('a');a.download='damage_labels.json';
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+};
+$('load').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;
+ try{
+  const data=JSON.parse(await file.text());
+  if(data.version!==1||data.batch!==batch||!Array.isArray(data.items))throw Error();
+  const a=data.items.map((v,i)=>{
+   const {original,marked,band,...meta}=rows[i];
+   if(!Object.keys(meta).every(k=>JSON.stringify(v[k])===JSON.stringify(meta[k])))throw Error();
+   return v.answer
+  });
+  if(!valid(a))throw Error();
+  if(answers.some(Boolean)&&!confirm('Zastąpić bieżące oceny zawartością pliku?'))return;
+  answers=a;store();show()
+ }catch{alert('Nieprawidłowy plik lub inna wersja raportu.')}finally{e.target.value=''}
+};
+progress();resetCards();
+</script></body></html>"""

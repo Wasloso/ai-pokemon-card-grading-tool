@@ -438,7 +438,7 @@ def _bgs_damage_rows(reports, comparison):
     return summaries, regions
 
 
-def compare_bgs(metadata, images_root, output, *, review_front=False):
+def compare_bgs(metadata, images_root, output, *, review_front=False, review_damage=False):
     """Evaluate the paired photo layout of metadata.csv without training on labels."""
     from card_grader.analysis import analyze_card
     from card_grader.geometry import CardOutlineNotFoundError
@@ -478,8 +478,12 @@ def compare_bgs(metadata, images_root, output, *, review_front=False):
     if not rows:
         raise ValueError("No BGS samples")
 
-    if review_front:
+    if review_front or review_damage:
         from tempfile import TemporaryDirectory
+    if review_damage:
+        from card_grader.damage_review import audit_items, write_audit
+    audit = []
+    if review_front:
         from card_grader.front_review import review_items, write_review
     items = []
     comparisons, damage, regions = [], [], []
@@ -488,11 +492,14 @@ def compare_bgs(metadata, images_root, output, *, review_front=False):
         for side, path in images.items():
             try:
                 options = dict(side=side, whitening_enabled=True, edge_whitening=True)
-                if review_front and side == "front":
+                if review_damage or (review_front and side == "front"):
                     with TemporaryDirectory() as tmp:
-                        directory = Path(tmp) / "front"
+                        directory = Path(tmp) / side
                         report = analyze_card(path, directory, **options)
-                        items.extend(review_items(row["card_id"], path, directory, report))
+                        if review_front and side == "front":
+                            items.extend(review_items(row["card_id"], path, directory, report))
+                        if review_damage:
+                            audit.extend(audit_items(row["card_id"], path, directory, report))
                         reports.append(report)
                 else:
                     reports.append(analyze_card(path, None, **options))
@@ -509,6 +516,8 @@ def compare_bgs(metadata, images_root, output, *, review_front=False):
         regions.extend(entries)
 
     output.mkdir(parents=True, exist_ok=False)
+    if review_damage:
+        write_audit(output / "damage_review.html", audit, len(rows))
     if review_front:
         write_review(output / "front_review.html", items, len(rows))
     for filename, table in (("bgs_comparison.csv", comparisons), ("bgs_damage.csv", damage),
@@ -622,6 +631,8 @@ def main():
     source.add_argument("--manifest", type=Path)
     source.add_argument("--bgs-metadata", type=Path, help="Compare paired photos against BGS labels")
     source.add_argument("--bgs-damage", type=Path, help="Analyze exported bgs_damage.csv")
+    parser.add_argument("--review-damage", action="store_true",
+                        help="Review front regions and back detections offline")
     parser.add_argument("--review-front", action="store_true", help="Export offline front mask review")
     parser.add_argument("--images-root", type=Path, help="Base directory for BGS front_path and back_path")
     parser.add_argument("--output", type=Path, required=True, help="New output directory")
@@ -630,8 +641,11 @@ def main():
     try:
         if args.bgs_metadata:
             summary = compare_bgs(args.bgs_metadata, args.images_root or args.bgs_metadata.parent,
-                                  args.output, review_front=args.review_front)
+                                  args.output, review_front=args.review_front,
+                                  review_damage=args.review_damage)
         else:
+            if args.review_damage:
+                parser.error("--review-damage requires --bgs-metadata")
             if args.review_front:
                 parser.error("--review-front requires --bgs-metadata")
             if args.images_root:
