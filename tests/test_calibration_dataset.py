@@ -360,6 +360,51 @@ class TestCalibrationDataset(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mask mismatch"):
             list(audit_items("x", source, self.root, report))
 
+    def test_edge_thresholds_are_monotone_with_minimum_support(self):
+        from card_grader.edge_calibration import _fit
+        pairs = [(0, 10)] * 4 + [(2, 9)] * 4 + [(3, 7)] * 4
+        model = _fit(pairs[::-1])
+        self.assertEqual([b["grade"] for b in model], [10, 9, 7])
+        self.assertEqual([b["max_inclusive"] for b in model], [1, 2.5, None])
+        self.assertTrue(all(b["support"] >= 4 for b in model))
+        self.assertEqual(len(_fit([(1, grade) for _, grade in pairs])), 1)
+        self.assertEqual(len(_fit([(0, 7)] * 4 + [(1, 10)] * 4)), 1)
+
+    def test_edge_calibration_holds_out_card_and_preserves_status(self):
+        from card_grader.edge_calibration import calibrate_edges
+        header = ("card_id,kind,metrics_complete,complete_regions,subgrade_actual,"
+                  "estimate_status,subgrade_estimate,component_count,damaged_length_mm,damage_area_mm2")
+        records = [f"c{i},edges,True,8,9,estimated,8,{i},{i},{i}" for i in range(9)]
+        records += ["c0,corners,True,8,7,estimated,7,2,,1",
+                    "a,edges,False,4,8,incomplete,,,,",
+                    "b,edges,True,8,6,below_modeled_range,,15,12,2"]
+
+        def run(folder):
+            self.manifest.write_text("\n".join([header] + records), encoding="utf-8")
+            return calibrate_edges(self.manifest, folder)
+
+        summary = run(self.output)
+        self.assertEqual(summary["loo"]["n"], 9)
+        self.assertEqual(summary["loo"]["mae"], 0)
+        self.assertEqual(summary["excluded"], {"incomplete": 1, "below_modeled_range": 1})
+        original = self.read("edges_loo.csv")[0]
+        records[0] = "c0,edges,True,8,7,estimated,10,0,0,0"
+        other = self.root / "other"
+        run(other)
+        changed = self.read("edges_loo.csv", other)[0]
+        for field in ("loo", "median_loo", "vote_component_count"):
+            self.assertEqual(original[field], changed[field])
+        for path in (self.output, other):
+            fold = json.loads((path / "edges_thresholds.json").read_text())["folds"][0]
+            self.assertEqual(fold["held_out"], "c0")
+            self.assertEqual(fold["thresholds"]["component_count"], [
+                {"grade": 9, "support": 8, "max_inclusive": None}])
+        with self.assertRaises(ValueError):
+            run(other)
+        records.append(records[0])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            run(self.root / "dup")
+
     def test_bgs_metadata_guards(self):
         for name in ("front.png", "back.png"):
             (self.root / name).touch()
