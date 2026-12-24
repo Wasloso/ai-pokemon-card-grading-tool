@@ -486,6 +486,69 @@ class TestCalibrationDataset(unittest.TestCase):
                 run(self.root / "invalid")
             self.assertFalse((self.root / "invalid").exists())
 
+    def test_joint_validation_uses_paired_folds_and_surface_only_for_audit(self):
+        from unittest.mock import patch
+        from card_grader.bgs_validation import validate_bgs, _combine
+
+        self.assertEqual(_combine([10, 8, 9.5]),
+                         dict(minimum=8, limited_uplift=8.5, middle=9.5))
+        self.assertEqual(_combine([8, 9, 8])["limited_uplift"], 8)
+        header = "card_id,grade,centering,corners,edges,surface,front_path,back_path"
+        records = [header]
+        for i in range(7):
+            for side in "fb":
+                (self.root / f"{side}{i}.png").touch()
+            records.append(f"c{i},9,9,9,9,7,f{i}.png,b{i}.png")
+        self.manifest.write_text("\n".join(records), encoding="utf-8")
+        with patch("card_grader.analysis.analyze_card", side_effect=[
+                face(side) for _ in range(7) for side in ("front", "back")]):
+            compare_bgs(self.manifest, self.root, self.output)
+        damage = self.read("bgs_damage.csv")
+        def rewrite(entries):
+            with (self.output / "bgs_damage.csv").open("w", newline="", encoding="utf-8") as file:
+                writer = csv.DictWriter(file, fieldnames=list(damage[0]))
+                writer.writeheader()
+                writer.writerows(entries)
+        rewrite(damage[::-1])
+        first = self.root / "joint"
+        second = self.root / "joint2"
+        result = validate_bgs(self.output, first, metadata=self.manifest)
+        self.assertEqual(result["validation"]["minimum"]["n"], 7)
+        self.assertEqual(result["validation"]["minimum"]["mae"], 0)
+        self.assertEqual(result["surface_diagnostic"]["known"], 7)
+        self.assertEqual(validate_bgs(self.output, second)["validation"], result["validation"])
+        with self.assertRaises(ValueError):
+            validate_bgs(self.output, first)
+        rewrite(damage[1:])
+        with self.assertRaisesRegex(ValueError, "Missing card"):
+            validate_bgs(self.output, self.root / "missing")
+        damage[0]["subgrade_actual"] = "8"
+        rewrite(damage)
+        with self.assertRaisesRegex(ValueError, "Inconsistent"):
+            validate_bgs(self.output, self.root / "conflict")
+
+    def test_joint_audit_never_fills_below_range_or_incomplete_cards(self):
+        from card_grader.bgs_validation import _audit, CRITERIA
+        cards, tables = {}, {k: {} for k in CRITERIA}
+        for i, status in enumerate(("estimated", "estimated", "below_modeled_range", "incomplete")):
+            key = str(i)
+            row = dict(card_status=status, card_actual="9", card_estimate="8",
+                       strict_status="incomplete", used_review_preview="True", below_range_causes="")
+            for kind in CRITERIA:
+                row[kind + "_actual"] = "9"
+                row[kind + "_status"] = status
+                if i < 2:
+                    tables[kind][key] = 9
+            cards[key] = row
+        rows, numeric = _audit(cards, tables)
+        self.assertEqual(len(numeric), 2)
+        for row in rows[2:]:
+            self.assertIsNone(row["minimum"])
+            self.assertIsNone(row["limited_uplift"])
+        del tables["edges"]["0"]
+        with self.assertRaisesRegex(ValueError, "Missing held-out"):
+            _audit(cards, tables)
+
     def test_bgs_metadata_guards(self):
         for name in ("front.png", "back.png"):
             (self.root / name).touch()

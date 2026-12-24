@@ -640,6 +640,10 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--manifest", type=Path)
     source.add_argument("--bgs-metadata", type=Path, help="Compare paired photos against BGS labels")
+    source.add_argument("--validate-bgs", type=Path,
+                        help="Evaluate a directory with paired BGS comparison and damage CSVs")
+    parser.add_argument("--surface-metadata", type=Path,
+                        help="Optional BGS metadata for post-prediction diagnostics only")
     source.add_argument("--calibrate-centering", type=Path,
                         help="Cross-validate paired ratios from bgs_comparison.csv")
     source.add_argument("--calibrate-corners", type=Path,
@@ -653,6 +657,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="New output directory")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
+    if args.surface_metadata and not args.validate_bgs:
+        parser.error("--surface-metadata requires --validate-bgs")
     try:
         if args.bgs_metadata:
             summary = compare_bgs(args.bgs_metadata, args.images_root or args.bgs_metadata.parent,
@@ -665,7 +671,10 @@ def main():
                 parser.error("--review-front requires --bgs-metadata")
             if args.images_root:
                 parser.error("--images-root requires --bgs-metadata")
-            if args.calibrate_edges:
+            if args.validate_bgs:
+                from card_grader.bgs_validation import validate_bgs
+                summary = validate_bgs(args.validate_bgs, args.output, metadata=args.surface_metadata)
+            elif args.calibrate_edges:
                 from card_grader.edge_calibration import calibrate_edges
                 summary = calibrate_edges(args.calibrate_edges, args.output)
             elif args.calibrate_centering:
