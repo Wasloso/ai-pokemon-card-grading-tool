@@ -256,3 +256,16 @@ def test_slab_yellow_repeating_tinted_rim_keeps_isolated_chip():
     assert result.mask.sum() == 4
     assert result.metrics["slab_artifact_excluded_pixels"] == 10
     assert sum(s["candidate_pixels"] for s in result.metrics["segments"]) == 4
+
+
+def test_slab_yellow_local_peak_requires_multiple_pixels_and_rim_contrast():
+    image = sample((205, 165, 35))
+    image[61, 240:244] = (231, 210, 145)
+    image[61, 280] = (231, 210, 145)
+    image[61, 340:390] = (231, 210, 145)
+    result = evaluate(image, layout="yellow", version="v2", slab=True)
+    raw = evaluate(image, layout="yellow", version="v2")
+    assert result.mask.sum() == 4
+    assert result.metrics["micro_candidate_pixels"] == 4
+    assert raw.mask.sum() == 54
+    assert sum(s["candidate_pixels"] for s in result.metrics["segments"]) == 4

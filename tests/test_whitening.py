@@ -181,3 +181,22 @@ def test_sparse_silver_glints_and_an_isolated_white_chip():
     assert result.mask[19:22, 80:84].all()
     assert not result.mask[19:22, 50:54].any()
     assert result.metrics["slab_artifact_excluded_pixels"] >= 12
+
+
+def test_blue_streak_needs_reference_continuation_and_multiple_interior_fragments():
+    from card_grader.whitening import _blue_streaks
+
+    image, matrix = sample_card(background=20)
+    region = extract_damage_regions(image, matrix)["top_left"]
+    white = region.crop.image.min(axis=2).astype(np.float32)
+    y, x = np.indices(white.shape)
+    line = (x == 80) & region.card_mask & (region.analysis_mask | region.reference_mask)
+    positions = np.flatnonzero((line & region.analysis_mask & ~region.boundary_mask)[:, 80])
+    mask = np.zeros_like(line)
+    mask[positions[:2], 80] = True
+    mask[positions[-2:], 80] = True
+    white[line] = 125
+    np.testing.assert_array_equal(_blue_streaks(region, mask, white), mask)
+    assert not _blue_streaks(region, mask & (y <= positions[1]), white).any()
+    white[line & region.reference_mask] = 42
+    assert not _blue_streaks(region, mask, white).any()

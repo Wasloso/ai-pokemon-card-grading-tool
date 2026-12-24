@@ -202,6 +202,62 @@ def _front_glints(region, mask, white, value, evaluated, scale):
     return rejected
 
 
+def _yellow_rim_chips(region, band):
+    """Recover isolated tinted highlights that lose contrast at the cut edge."""
+    empty = np.zeros_like(band)
+    if not band.any() or not region.reference_mask.any():
+        return empty
+    rgb = region.crop.image
+    white = rgb.min(axis=2).astype(np.float32)
+    value = rgb.max(axis=2).astype(np.float32)
+    # Compare against a ring of measured pixels. A continuous bright outline
+    # or repeated print will have a competing peak outside the chip itself.
+    ring = np.ones((23, 23), np.uint8)
+    ring[7:16, 7:16] = 0
+    peak = white - cv2.dilate(white * band, ring)
+    possible = band & (peak >= 20) & (white >= .60 * value)
+    if not np.any(possible & (peak >= 28)):
+        return empty
+    local_w, _, support = _local_stats(white, band, 14)
+    local_v, _, _ = _local_stats(value, band, 14)
+    possible &= ((support >= .12) & (local_v - local_w > 70)
+                 & (white - local_w >= 28) & (value >= local_v - 20))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        possible.astype(np.uint8), connectivity=8)
+    area = stats[:, cv2.CC_STAT_AREA]
+    keep = (area >= 2) & (area <= 20)
+    keep &= np.bincount(labels[peak >= 28], minlength=count) > 0
+    keep &= np.bincount(labels[region.boundary_mask], minlength=count) > 0
+    keep[0] = False
+    return keep[labels]
+
+
+def _blue_streaks(region, mask, white):
+    """Find tiny fragments of a thin highlight extending into the reference."""
+    reference = region.reference_mask
+    if not reference.any() or not mask.any():
+        return np.zeros_like(mask)
+    background = np.median(white[reference])
+    trace = (region.card_mask & (white > background + 14)
+             & (white - cv2.blur(white, (9, 9)) > 12))
+    count, lines, stats, _ = cv2.connectedComponentsWithStats(trace.astype(np.uint8), connectivity=8)
+    span = stats[:, 2:4].max(axis=1)
+    thin = ((span >= 10) & (stats[:, 4] <= 3 * span)
+            & (np.bincount(lines[reference], minlength=count) >= 4))
+    thin[0] = False
+    hits = np.unique(lines[mask & thin[lines]])
+    if not hits.size:
+        return np.zeros_like(mask)
+    n, pieces, info, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    excluded = np.zeros(n, bool)
+    rim = np.bincount(pieces[region.boundary_mask], minlength=n)
+    for line in hits:
+        ids = np.unique(pieces[(lines == line) & mask])
+        if len(ids) >= 2 and not rim[ids].any() and info[ids, 4].max() <= 6:
+            excluded[ids] = True
+    return excluded[pieces]
+
+
 def _slab_artifacts(region: DamageRegion, candidates: np.ndarray, layout: str,
                     evaluated: np.ndarray) -> np.ndarray:
     """Find edge halos and diffuse colour shifts in an assembled V2 mask."""
@@ -246,10 +302,12 @@ def _slab_artifacts(region: DamageRegion, candidates: np.ndarray, layout: str,
     retained = _components(retained, 2)
     if layout in {"yellow", "silver"}:
         retained &= ~_front_glints(region, retained, white, value, evaluated, scale)
+    elif layout == "blue" and np.array_equal(evaluated, region.analysis_mask):
+        retained &= ~_blue_streaks(region, retained, white)
     return candidates & ~retained
 
 
-def _filter_candidates(region, layout, slab, evaluated, base, expansion, micro):
+def _filter_candidates(region, layout, slab, evaluated, base, expansion, micro, *, minimum=2):
     """Filter once after assembly so segment seams cannot split a chip."""
     candidates = base | expansion | micro
     reflections = _reflection_mask(region, candidates)
@@ -257,6 +315,16 @@ def _filter_candidates(region, layout, slab, evaluated, base, expansion, micro):
     if slab:
         artifacts = _slab_artifacts(region, candidates & ~reflections, layout, evaluated)
         excluded = reflections | artifacts
+        if layout == "yellow" and np.array_equal(evaluated, region.analysis_mask):
+            additions = _yellow_rim_chips(region, evaluated) & ~(candidates & ~excluded)
+            # Classify recovered pixels as micro only, even when the ordinary
+            # contrast filter discarded an earlier candidate at this location.
+            additions = _components(additions & ~reflections, minimum)
+            base = base & ~additions
+            expansion = expansion & ~additions
+            micro = micro | additions
+            artifacts &= ~additions
+            excluded = reflections | artifacts
     keep = ~excluded
     return (base & keep, expansion & keep, micro & keep, int(reflections.sum()),
             int(artifacts.sum()) if slab else 0)
@@ -500,6 +568,7 @@ def detect_corner_whitening(
         )
         base, expansion, micro, reflections, artifacts = _filter_candidates(
             region, layout, slab, analysis, base, expansion, micro,
+            minimum=max(2, min_component_area or 2),
         )
         mask = base | expansion | micro
         _, _, final_stats, _ = cv2.connectedComponentsWithStats(
