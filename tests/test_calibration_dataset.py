@@ -360,6 +360,50 @@ class TestCalibrationDataset(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mask mismatch"):
             list(audit_items("x", source, self.root, report))
 
+    def test_centering_calibration_keeps_axes_paired_and_holds_out_labels(self):
+        from card_grader.centering_calibration import calibrate_centering
+
+        rows = []
+        for i in range(10):
+            front, back = face("front"), face("back")
+            front["centering"]["horizontal"] = [49, 51] if i < 5 else [57, 43]
+            front["centering"]["vertical"] = [48, 52]
+            back["centering"]["horizontal"] = [55, 45]
+            labels = dict(card_id=f"c{i}", grade="9", centering="9.5" if i < 5 else "9",
+                          corners="9", edges="9")
+            rows.append(compare_bgs_reports([back, front], labels))
+        rows.append(compare_bgs_reports([back], dict(labels, card_id="partial")))
+
+        def run(folder):
+            with self.manifest.open("w", newline="", encoding="utf-8") as file:
+                writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            return calibrate_centering(self.manifest, folder)
+
+        summary = run(self.output)
+        self.assertEqual(summary["front_worst"]["n"], 10)
+        self.assertEqual(summary["front_worst"]["mae"], 0)
+        self.assertIsNone(summary["back_horizontal"]["spearman_rho"])
+        first = self.read("centering_loo.csv")[0]
+        self.assertEqual(float(first["front_worst"]), 52)
+        self.assertEqual(float(first["back_worst"]), 55)
+        self.assertEqual(float(first["mean_of_worst"]), 53.5)
+        rows[0].update(centering_actual=7, centering_estimate=8)
+        second = self.root / "other"
+        run(second)
+        for k, v in first.items():
+            if k.startswith("loo_") or k == "median_loo":
+                self.assertEqual(self.read("centering_loo.csv", second)[0][k], v)
+        with self.assertRaises(ValueError):
+            run(second)
+        for change in ({"front_left_pct": "nan"}, {"front_top_pct": 100}, {"card_id": "C1"}):
+            original = rows[0].copy()
+            rows[0].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                run(self.root / "invalid")
+            rows[0] = original
+
     def test_edge_thresholds_are_monotone_with_minimum_support(self):
         from card_grader.edge_calibration import _fit
         pairs = [(0, 10)] * 4 + [(2, 9)] * 4 + [(3, 7)] * 4

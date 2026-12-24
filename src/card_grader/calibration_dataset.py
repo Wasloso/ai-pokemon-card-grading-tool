@@ -363,6 +363,16 @@ def compare_bgs_reports(reports, labels):
         result[kind + "_status"] = prediction.get("status", "incomplete")
         result[kind + "_estimate"] = grade
         result[kind + "_delta"] = grade - actual if grade is not None else None
+    # Preserve the measured ratios, including any available axis of a partial face.
+    for side in ("front", "back"):
+        centering = _mapping(faces.get(side, {}).get("centering"))
+        result[side + "_centering_status"] = centering.get("status", "missing")
+        for axis, names in (("horizontal", ("left", "right")), ("vertical", ("top", "bottom"))):
+            pair = centering.get(axis)
+            for i, name in enumerate(names):
+                result[f"{side}_{name}_pct"] = (
+                    pair[i] if isinstance(pair, (list, tuple)) and len(pair) == 2 else None
+                )
     # For a numeric estimate blockers describe the next higher grade.
     failures = [_bgs_blocker(b, faces) for b in preview["blockers"]]
     result["below_range_causes"] = " | ".join(
@@ -630,6 +640,8 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--manifest", type=Path)
     source.add_argument("--bgs-metadata", type=Path, help="Compare paired photos against BGS labels")
+    source.add_argument("--calibrate-centering", type=Path,
+                        help="Cross-validate paired ratios from bgs_comparison.csv")
     source.add_argument("--calibrate-corners", type=Path,
                         help="Fit and cross-validate BGS corner thresholds from bgs_damage.csv")
     source.add_argument("--calibrate-edges", type=Path, help="Fit and cross-validate BGS edge thresholds from bgs_damage.csv")
@@ -656,6 +668,9 @@ def main():
             if args.calibrate_edges:
                 from card_grader.edge_calibration import calibrate_edges
                 summary = calibrate_edges(args.calibrate_edges, args.output)
+            elif args.calibrate_centering:
+                from card_grader.centering_calibration import calibrate_centering
+                summary = calibrate_centering(args.calibrate_centering, args.output)
             elif args.calibrate_corners:
                 from card_grader.edge_calibration import calibrate_corners
                 summary = calibrate_corners(args.calibrate_corners, args.output)
