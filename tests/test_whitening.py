@@ -145,6 +145,12 @@ def test_slab_v2_keeps_compact_corner_chip_on_bright_rim():
     assert chip.sum() >= 3
     np.testing.assert_array_equal(result.mask, chip)
     assert result.metrics["slab_artifact_excluded_pixels"] > 0
+    trace = {}
+    replay = detect_corner_whitening(region, version="v2", slab=True, trace=trace)
+    np.testing.assert_array_equal(result.mask, replay.mask)
+    assert result.metrics == replay.metrics
+    assert trace["slab_filter"].sum() == result.metrics["slab_artifact_excluded_pixels"]
+    assert not (replay.mask & trace["slab_filter"]).any()
 
 
 def test_slab_v2_silver_foil_speckles_use_reference_tail():

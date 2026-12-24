@@ -259,7 +259,7 @@ def _blue_streaks(region, mask, white):
 
 
 def _slab_artifacts(region: DamageRegion, candidates: np.ndarray, layout: str,
-                    evaluated: np.ndarray) -> np.ndarray:
+                    evaluated: np.ndarray, trace=None) -> np.ndarray:
     """Find edge halos and diffuse colour shifts in an assembled V2 mask."""
     exterior = region.roi_mask & ~region.card_mask
     if not candidates.any() or not exterior.any():
@@ -299,7 +299,11 @@ def _slab_artifacts(region: DamageRegion, candidates: np.ndarray, layout: str,
         seeds &= _silver_seed_mask(region, white, scale) | ~supported
     adjacent = cv2.dilate(seeds.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
     retained = seeds | (candidates & adjacent & (contrast >= 6))
+    if trace is not None:
+        trace["slab_contrast"] = candidates & ~retained
     retained = _components(retained, 2)
+    if trace is not None:
+        trace["slab_size"] = candidates & ~retained & ~trace["slab_contrast"]
     if layout in {"yellow", "silver"}:
         retained &= ~_front_glints(region, retained, white, value, evaluated, scale)
     elif layout == "blue" and np.array_equal(evaluated, region.analysis_mask):
@@ -307,13 +311,13 @@ def _slab_artifacts(region: DamageRegion, candidates: np.ndarray, layout: str,
     return candidates & ~retained
 
 
-def _filter_candidates(region, layout, slab, evaluated, base, expansion, micro, *, minimum=2):
+def _filter_candidates(region, layout, slab, evaluated, base, expansion, micro, *, minimum=2, trace=None):
     """Filter once after assembly so segment seams cannot split a chip."""
     candidates = base | expansion | micro
     reflections = _reflection_mask(region, candidates)
     excluded = reflections
     if slab:
-        artifacts = _slab_artifacts(region, candidates & ~reflections, layout, evaluated)
+        artifacts = _slab_artifacts(region, candidates & ~reflections, layout, evaluated, trace=trace)
         excluded = reflections | artifacts
         if layout == "yellow" and np.array_equal(evaluated, region.analysis_mask):
             additions = _yellow_rim_chips(region, evaluated) & ~(candidates & ~excluded)
@@ -325,6 +329,8 @@ def _filter_candidates(region, layout, slab, evaluated, base, expansion, micro, 
             micro = micro | additions
             artifacts &= ~additions
             excluded = reflections | artifacts
+    if trace is not None:
+        trace.update(reflection=reflections, slab_filter=excluded & ~reflections)
     keep = ~excluded
     return (base & keep, expansion & keep, micro & keep, int(reflections.sum()),
             int(artifacts.sum()) if slab else 0)
@@ -334,7 +340,7 @@ def _sensitive_candidates(
     region: DamageRegion, profile: WhiteningProfile, lightness: np.ndarray,
     saturation: np.ndarray, usable: np.ndarray, raw: np.ndarray, base: np.ndarray,
     explicit_min_area: int | None,
-    *, source_scale: float | None = None,
+    *, source_scale: float | None = None, trace=None,
 ) -> tuple[np.ndarray, np.ndarray, str]:
     empty = np.zeros(base.shape, dtype=bool)
     if profile.layout == "silver":
@@ -406,6 +412,8 @@ def _sensitive_candidates(
             & (ds >= np.maximum(12., 1.8 * noise_s))
             & (lightness - nearby_l >= 18.) & (dl >= np.maximum(18., 3. * noise_l)))
     micro_raw |= pale
+    if trace is not None:
+        trace.update(eligible=eligible, weak=weak, micro_raw=micro_raw, supported=supported)
     minimum = max(2, explicit_min_area or 2)
     micro = _components(micro_raw, minimum) & ~grown
     # Require each independent addition to be a real multi-pixel component,
@@ -416,7 +424,7 @@ def _sensitive_candidates(
 
 def detect_corner_whitening(
     region: DamageRegion, *, layout: str = "blue", min_component_area: int | None = None,
-    version: CornerWhiteningVersion = "v1", slab: bool = False, edge_segment: bool = False,
+    version: CornerWhiteningVersion = "v1", slab: bool = False, edge_segment: bool = False, trace=None,
 ) -> WhiteningResult:
     """Use V1 by default for legacy callers, including edge segments."""
     if version not in ("v1", "v2"):
@@ -546,6 +554,11 @@ def detect_corner_whitening(
     if delta_s is not None:
         raw &= saturation <= ref_s - delta_s
 
+    if trace is not None:
+        trace.update(raw=raw, delta_l=lightness - ref_l, delta_s=ref_s - saturation,
+                     low_light=lightness < ref_l + delta_l,
+                     saturated=saturation > (min(profile.max_candidate_saturation, ref_s - delta_s)
+                                              if delta_s is not None else profile.max_candidate_saturation))
     # Do not erode the mask: tiny defects along the border matter
     count, labels, stats, _ = cv2.connectedComponentsWithStats(
         raw.astype(np.uint8), connectivity=8
@@ -564,11 +577,11 @@ def detect_corner_whitening(
         base = mask.copy()
         expansion, micro, boundary_policy = _sensitive_candidates(
             region, profile, lightness, saturation, usable, raw, base,
-            min_component_area,
+            min_component_area, trace=trace,
         )
         base, expansion, micro, reflections, artifacts = _filter_candidates(
             region, layout, slab, analysis, base, expansion, micro,
-            minimum=max(2, min_component_area or 2),
+            minimum=max(2, min_component_area or 2), trace=trace,
         )
         mask = base | expansion | micro
         _, _, final_stats, _ = cv2.connectedComponentsWithStats(

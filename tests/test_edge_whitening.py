@@ -47,6 +47,13 @@ def test_local_reference_handles_uneven_lighting():
     result = evaluate(image)
     assert result.metrics["status"] == "measured"
     assert result.metrics["candidate_pixels"] == 24
+    trace = {}
+    replay = evaluate(image, version="v2", trace=trace)
+    baseline = evaluate(image, version="v2")
+    np.testing.assert_array_equal(replay.mask, baseline.mask)
+    assert replay.metrics == baseline.metrics
+    assert trace["raw"].sum() == 24
+    assert trace["delta_l"][trace["raw"]].max() > trace["delta_l"][trace["raw"]].min()
     assert result.metrics["component_count"] == 2
     assert result.metrics["segments"][0]["reference_lightness"] < result.metrics["segments"][-1]["reference_lightness"]
 

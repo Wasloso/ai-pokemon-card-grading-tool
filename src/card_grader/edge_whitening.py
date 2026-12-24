@@ -36,7 +36,7 @@ def _source_scale(inverse, name, center, width, height):
 
 
 def _edge_sensitive_masks(region, matrix, name, width, height, profile,
-                          s, indices, breaks, segments, measured, raw, base):
+                          s, indices, breaks, segments, measured, raw, base, trace=None):
     """Use overlapping local context, but count pixels only in their owner segment."""
     expanded = np.zeros_like(base)
     micro = np.zeros_like(base)
@@ -79,11 +79,14 @@ def _edge_sensitive_masks(region, matrix, name, width, height, profile,
         lightness = cv2.cvtColor(crop.image.astype(np.float32) / 255., cv2.COLOR_RGB2LAB)[..., 0]
         # Cap the radius to the actual window extent for extreme homographies.
         scale = min(scale, max(local.shape) / 20.)
+        detail = {} if trace is not None else None
         addition, tiny, policy = _sensitive_candidates(
             window, profile, lightness, saturation, usable,
-            raw[sl] & local, base[sl] & local, 2, source_scale=scale,
+            raw[sl] & local, base[sl] & local, 2, source_scale=scale, trace=detail,
         )
         owner = (indices[sl] == i) & measured[sl]
+        if trace is not None:
+            _copy_trace(trace, detail, measured.shape, sl, owner)
         expanded[sl] |= addition & owner
         micro[sl] |= tiny & owner
         policies[i] = policy
@@ -101,6 +104,14 @@ def _edge_sensitive_masks(region, matrix, name, width, height, profile,
     return expanded, keep[labels], policies
 
 
+def _copy_trace(trace, detail, shape, sl, owner):
+    # Neighbouring windows overlap, only the owning segment supplies diagnostics.
+    for key, values in detail.items():
+        if key not in trace:
+            trace[key] = np.zeros(shape, dtype=values.dtype)
+        trace[key][sl][owner] = values[owner]
+
+
 def detect_edge_whitening(
     region: DamageRegion,
     matrix: np.ndarray,
@@ -112,7 +123,7 @@ def detect_edge_whitening(
     height: int = 880,
     size: int = 100,
     segment_length: float = 80.0,
-    version: EdgeWhiteningVersion = "v1", slab: bool = False,
+    version: EdgeWhiteningVersion = "v1", slab: bool = False, trace=None,
 ) -> WhiteningResult:
     if version not in ("v1", "v2"):
         raise ValueError("Unsupported edge whitening version")
@@ -178,8 +189,9 @@ def detect_edge_whitening(
                  for kind in ("roi", "card", "analysis", "reference", "boundary")]
         segment = DamageRegion(crop, *masks)
         # Delay component filtering until the masks of all segments are joined.
+        detail = {} if trace is not None else None
         result = detect_corner_whitening(
-            segment, layout=layout, min_component_area=1, slab=slab, edge_segment=True
+            segment, layout=layout, min_component_area=1, slab=slab, edge_segment=True, trace=detail
         )
         keys = ("status", "reason", "slab_reference_recovered", "slab_lighting_recovered", "analysis_pixels", "reference_pixels",
                 "reference_lightness", "reference_saturation", "min_lightness_increase",
@@ -187,6 +199,8 @@ def detect_edge_whitening(
         entry.update({key: result.metrics[key] for key in keys if key in result.metrics})
         entry["candidate_pixels"] = None
         if result.metrics["status"] == "measured":
+            if trace is not None:
+                _copy_trace(trace, detail, measured.shape, sl, segment.analysis_mask)
             raw[sl] |= result.mask
             measured[sl] |= segment.analysis_mask
             measured_areas.append(result.metrics["analysis_pixels"])
@@ -204,10 +218,10 @@ def detect_edge_whitening(
         baseline = mask.copy()
         expanded, micro, policies = _edge_sensitive_masks(
             region, matrix, name, width, height, WHITENING_PROFILES[layout],
-            s, indices, breaks, segments, measured, raw, baseline,
+            s, indices, breaks, segments, measured, raw, baseline, trace=trace,
         )
         baseline, expanded, micro, reflections, artifacts = _filter_candidates(
-            region, layout, slab, measured, baseline, expanded, micro,
+            region, layout, slab, measured, baseline, expanded, micro, trace=trace,
         )
         mask = baseline | expanded | micro
         _, _, final_stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
