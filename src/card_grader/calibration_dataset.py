@@ -448,7 +448,8 @@ def _bgs_damage_rows(reports, comparison):
     return summaries, regions
 
 
-def compare_bgs(metadata, images_root, output, *, review_front=False, review_damage=False, review_boundary=False):
+def compare_bgs(metadata, images_root, output, *, review_front=False, review_damage=False, review_boundary=False,
+                review_back_boundary=False):
     """Evaluate the paired photo layout of metadata.csv without training on labels."""
     from card_grader.analysis import analyze_card
     from card_grader.geometry import CardOutlineNotFoundError
@@ -488,11 +489,11 @@ def compare_bgs(metadata, images_root, output, *, review_front=False, review_dam
     if not rows:
         raise ValueError("No BGS samples")
 
-    if review_front or review_damage:
+    if review_front or review_damage or review_back_boundary:
         from tempfile import TemporaryDirectory
-    if review_damage or review_boundary:
+    if review_damage or review_boundary or review_back_boundary:
         from card_grader.damage_review import audit_items, write_audit
-    audit, boundary = [], []
+    audit, boundary, back_boundary = [], [], []
     if review_front:
         from card_grader.front_review import review_items, write_review
     items = []
@@ -502,7 +503,8 @@ def compare_bgs(metadata, images_root, output, *, review_front=False, review_dam
         for side, path in images.items():
             try:
                 options = dict(side=side, whitening_enabled=True, edge_whitening=True)
-                if review_damage or (review_front and side == "front"):
+                if (review_damage or (review_front and side == "front")
+                        or (review_back_boundary and side == "back")):
                     with TemporaryDirectory() as tmp:
                         directory = Path(tmp) / side
                         report = analyze_card(path, directory, **options)
@@ -510,6 +512,8 @@ def compare_bgs(metadata, images_root, output, *, review_front=False, review_dam
                             items.extend(review_items(row["card_id"], path, directory, report))
                         if review_damage:
                             audit.extend(audit_items(row["card_id"], path, directory, report))
+                        if review_back_boundary and side == "back":
+                            back_boundary.extend(audit_items(row["card_id"], path, directory, report, boundary=True))
                         reports.append(report)
                 else:
                     reports.append(analyze_card(path, None, **options))
@@ -528,6 +532,8 @@ def compare_bgs(metadata, images_root, output, *, review_front=False, review_dam
         regions.extend(entries)
 
     output.mkdir(parents=True, exist_ok=False)
+    if review_back_boundary:
+        write_audit(output / "back_boundary_review.html", back_boundary, len(rows), boundary=True)
     if review_boundary:
         write_audit(output / "boundary_review.html", boundary, len(rows), boundary=True)
     if review_damage:
@@ -654,6 +660,8 @@ def main():
                         help="Fit and cross-validate BGS corner thresholds from bgs_damage.csv")
     source.add_argument("--calibrate-edges", type=Path, help="Fit and cross-validate BGS edge thresholds from bgs_damage.csv")
     source.add_argument("--bgs-damage", type=Path, help="Analyze exported bgs_damage.csv")
+    parser.add_argument("--review-back-boundary", action="store_true",
+                        help="Review missed back whitening inside and just outside the measurement mask")
     parser.add_argument("--review-boundary", action="store_true",
                         help="Review unmeasured pixels along the front boundary separately")
     parser.add_argument("--review-damage", action="store_true",
@@ -669,8 +677,11 @@ def main():
         if args.bgs_metadata:
             summary = compare_bgs(args.bgs_metadata, args.images_root or args.bgs_metadata.parent,
                                   args.output, review_front=args.review_front,
-                                  review_damage=args.review_damage, review_boundary=args.review_boundary)
+                                  review_damage=args.review_damage, review_boundary=args.review_boundary,
+                                  review_back_boundary=args.review_back_boundary)
         else:
+            if args.review_back_boundary:
+                parser.error("--review-back-boundary requires --bgs-metadata")
             if args.review_boundary:
                 parser.error("--review-boundary requires --bgs-metadata")
             if args.review_damage:

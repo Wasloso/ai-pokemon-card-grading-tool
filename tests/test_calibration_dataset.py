@@ -369,6 +369,17 @@ class TestCalibrationDataset(unittest.TestCase):
                 np.testing.assert_array_equal(codes == 64, region.boundary_mask & ~region.analysis_mask)
                 np.testing.assert_array_equal(codes == 128, region.analysis_mask)
                 self.assertEqual(item["pixels"], int((codes == 64).sum()))
+        back = dict(report, card_side="back", whitening=dict(regions={}))
+        reverse = list(audit_items("x", source, self.root, back, boundary=True))
+        self.assertEqual(len(reverse), 2)
+        for item in reverse:
+            self.assertEqual((item["side"], item["scope"]), ("back", "back_coverage"))
+            region = edges[item["region"]]
+            with Image.open(BytesIO(b64decode(item["band"].split(",")[1]))) as image:
+                codes = np.rot90(np.asarray(image), -int(item["rotated"]))
+                np.testing.assert_array_equal(codes == 64, region.boundary_mask & ~region.analysis_mask)
+                np.testing.assert_array_equal(codes >= 128, region.analysis_mask)
+                self.assertEqual(int((codes == 255).sum()), int(item["region"] == "left"))
         entries["left"]["candidate_pixels"] = 0
         with self.assertRaisesRegex(ValueError, "mask mismatch"):
             list(audit_items("x", source, self.root, report))
