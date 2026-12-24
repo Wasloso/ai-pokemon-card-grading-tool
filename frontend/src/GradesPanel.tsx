@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useId, useState, type ReactNode, 
 import { RefreshCw, ChevronDown } from 'lucide-react'
 import './grades-panel.css'
 import type { CardSide } from './api'
-import { GRADERS, getGrades, type GradeResponse } from './gradeApi'
+import { CRITERIA, GRADERS, getGrades, type GradeResponse } from './gradeApi'
 import { LABELS, gradeLabel, humanize } from './gradeExplanationUtils'
 import GradeExplanation, { type LocateDamage } from './GradeExplanation'
 
@@ -80,7 +80,7 @@ export default function GradesPanel({ side, dirty, onLocate, sectionRef, section
 
   return <section ref={sectionRef} id={sectionId} tabIndex={-1} className="result-section inline-grades inspection-anchor" aria-labelledby={titleId}>
     <div className="inline-grades-heading">
-      <h3 id={titleId}>Estimated grades</h3>
+      <h3 id={titleId}>{scope === 'card' ? 'Estimated grades' : LABELS[scope] + ' only · Estimated grades'}</h3>
       <button type="button" className="grade-refresh" title="Refresh saved grades" aria-label="Refresh saved grades"
         disabled={!available || (!data && !error)} onClick={refresh}><RefreshCw size={16} aria-hidden="true" /></button>
     </div>
@@ -88,7 +88,10 @@ export default function GradesPanel({ side, dirty, onLocate, sectionRef, section
     {paired ? <div className="preview-tabs inline-grade-scope" role="group" aria-label="Grade estimate scope">
       <button type="button" aria-pressed={mode === 'card'} onClick={() => setMode('card')}>Both sides</button>
       <button type="button" aria-pressed={mode === 'side'} onClick={() => setMode('side')}>{LABELS[side]} only</button>
-    </div> : <p className="review-note grade-scope-note">{LABELS[side]} only · Whole-card grade requires both photos.</p>}
+    </div> : null}
+    {scope !== 'card' && <p className="review-note grade-scope-note">
+      <strong>{LABELS[scope]} only.</strong> These estimates cover one side. The other side may lower the overall grade.
+    </p>}
     {dirty && <p className="review-note">Unsaved edits affect live centering only. Apply changes to update these grades.</p>}
     {!available ? <p role="status" className="footnote">{busy ? 'Grades will refresh after the analysis updates.' : 'Grades unavailable while the backend is offline.'}</p>
       : error ? <p role="alert" className="error">{error}</p> : !data ? <p role="status" className="footnote">Loading grades…</p> : <>
@@ -106,10 +109,11 @@ export default function GradesPanel({ side, dirty, onLocate, sectionRef, section
           const preview = includeReview && saved?.review_preview
           const estimate = preview || saved
           if (!estimate) return null
+          const partial = scope !== 'card' && estimate.status === 'incomplete' && estimate.criteria
           return <details className="inline-grade-card" key={`${grader}:${scope}`}>
-            <summary aria-label={`${grader} estimated grade: ${gradeLabel(estimate)}. Show details`}>
+            <summary aria-label={`${grader} ${LABELS[scope]} estimated grade: ${gradeLabel(estimate)}. Show details`}>
               <span className="inline-grade-brand">{grader}{preview && <small className="grade-preview-label">Preview</small>}</span>
-              <strong className={'grade-number ' + (estimate.status === 'estimated' ? '' : 'grade-unavailable')}>{gradeLabel(estimate)}</strong>
+              <strong className={'grade-number ' + (estimate.status === 'estimated' ? '' : 'grade-unavailable')}>{partial ? 'Incomplete' : gradeLabel(estimate)}</strong>
               <ChevronDown size={16} aria-hidden="true" className="grade-chevron" />
             </summary>
             <div className="inline-grade-details">
@@ -118,6 +122,16 @@ export default function GradesPanel({ side, dirty, onLocate, sectionRef, section
           </details>
         })}
       </div>
+      {scope !== 'card' && GRADERS.some(grader => {
+        const saved = data.grades.graders[grader].faces[scope]
+        return (includeReview && saved?.review_preview || saved)?.status === 'incomplete'
+      }) && <p className="review-note">Open an incomplete estimate to see the available scores for {CRITERIA.map(c => LABELS[c]).join(', ')}. All three are needed for a side grade.</p>}
+      {scope === 'card' && data.grades.bgs_preview && (includeReview || !data.grades.graders.BGS.card.review_preview) &&
+        <section className="grade-review-preview" aria-label="Experimental BGS comparison">
+          <strong>BGS · Calibrated preview · {data.grades.bgs_preview.grade}</strong>
+          <p>Centering {data.grades.bgs_preview.centering} · Corners {data.grades.bgs_preview.corners} · Edges {data.grades.bgs_preview.edges}</p>
+          <p>Both sides · Experimental fit on 32 pairs per criterion. Corners and edges can each score 8 or 9. Centering uses the existing limits. Surface excluded.</p>
+        </section>}
       {!!warnings.length && <details className="grade-standard-info grade-warnings">
         <summary>Measurement limitations and review notes</summary>
         <ul className="grade-blockers">{warnings.map(w => <li key={w}>{humanize(w)}</li>)}</ul>
@@ -125,7 +139,7 @@ export default function GradesPanel({ side, dirty, onLocate, sectionRef, section
       <details className="grade-standard-info">
         <summary>About estimated grades</summary>
         <p className="footnote">Based on saved centering and whitening measurements. Surface and authenticity are not evaluated. Special labels are not assigned. Below 7 means the observed candidates exceed modeled thresholds, not a confirmed professional grade. Criterion grades are eligibility estimates, not official subgrades.</p>
-        <p className="footnote">Standards: {data.grades.standards_version} · Uncalibrated</p>
+        <p className="footnote">Standards: {data.grades.standards_version} · Main estimates use the original rules</p>
       </details>
     </>}
     <p className="footnote grade-limitation">Surface and authenticity not evaluated. No official grade.</p>

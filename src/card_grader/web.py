@@ -774,6 +774,11 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                 reports = [_load_analysis(settings, analysis_id)[1]]
             try:
                 grades = estimate_grades(*reports)
+                if len(reports) == 2:
+                    from card_grader.bgs_validation import paired_preview
+                    comparison = paired_preview(reports, grades)
+                    if comparison is not None:
+                        grades["bgs_preview"] = comparison
             except ValueError as exc:
                 logger.exception("Could not estimate grades (%s)", analysis_id)
                 raise HTTPException(status_code=500, detail="Stored analysis is invalid") from exc

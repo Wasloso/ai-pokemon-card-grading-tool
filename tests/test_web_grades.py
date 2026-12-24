@@ -114,3 +114,41 @@ class TestWebGrades(unittest.TestCase):
         identifier = str(uuid4())
         _write_snapshot(self.root / identifier / "front", identifier, _report("front"))
         self.assertEqual(self.client.get(f"/api/analyses/{identifier}/grades").status_code, 404)
+
+
+def test_side_previews_and_optional_bgs_comparison(tmp_path):
+    client = TestClient(create_app(WebSettings(analysis_root=tmp_path)))
+    pair_id = str(uuid4())
+    for side in ("front", "back"):
+        report = _report(side)
+        report["geometry_status"] = "needs_review"
+        for kind, names in REGIONS.items():
+            section = "whitening" if kind == "corners" else "edge_whitening"
+            report[section] = {"regions": {name: dict(
+                status="measured", damage_metrics=dict(
+                    method="projected_native_pixels_v1", status="measured",
+                    analysis_area_mm2=20, evaluated_area_mm2=20, coverage=1,
+                    damage_area_mm2=0, damage_ratio=0, largest_component_mm2=0,
+                    max_damage_depth_mm=0, component_count=0, damaged_length_mm=0))
+                for name in names}}
+        uid = str(uuid4())
+        _write_snapshot(tmp_path / uid, uid, report)
+        _write_snapshot(tmp_path / pair_id / side, pair_id, report)
+        grades = client.get(f"/api/analyses/{uid}/grades").json()["grades"]
+        assert "bgs_preview" not in grades
+        for item in grades["graders"].values():
+            assert item["faces"][side]["review_preview"]["grade"] == 10
+            assert item["card"]["grade"] is None
+    url = f"/api/analyses/{pair_id}/grades"
+    grades = client.get(url).json()["grades"]
+    assert grades["graders"]["BGS"]["card"]["review_preview"]["grade"] == 10
+    assert grades["bgs_preview"] == dict(method="fixed_centering_v1", centering=10,
+                                         corners=9, edges=9, grade=9)
+    metrics = report["whitening"]["regions"]["top_left"]["damage_metrics"]
+    metrics.update(component_count=1, damage_area_mm2=.2, damage_ratio=.01)
+    _write_snapshot(tmp_path / pair_id / "back", pair_id, report, str(uuid4()))
+    assert client.get(url).json()["grades"]["bgs_preview"]["grade"] == 8.5
+    metrics["coverage"] = .9
+    _write_snapshot(tmp_path / pair_id / "back", pair_id, report, str(uuid4()))
+    assert "bgs_preview" not in client.get(url).json()["grades"]
+    client.close()

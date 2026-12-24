@@ -41,6 +41,7 @@ export interface GradeEstimate extends CriterionEstimate {
 export interface GradeResponse {
   analysis_id: string
   grades: {
+    bgs_preview?: { method: 'fixed_centering_v1'; centering: number; corners: number; edges: number; grade: number }
     standards_version: string
     provisional: true
     calibrated: false
@@ -132,6 +133,18 @@ export function parseGradeResponse(value: unknown, id: string): GradeResponse {
         throw new Error('Unexpected face grade estimate')
       }
     }
+  }
+  if (g.bgs_preview !== undefined) {
+    const p = g.bgs_preview
+    const card = (graders.BGS as GradeResponse['grades']['graders']['BGS']).card
+    const estimate = card.review_preview ?? card
+    if (missing.length || estimate.status !== 'estimated' || !record(p) || p.method !== 'fixed_centering_v1' ||
+        typeof p.centering !== 'number' || p.centering !== estimate.criteria?.centering.grade ||
+        (p.corners !== 8 && p.corners !== 9) || (p.edges !== 8 && p.edges !== 9)) {
+      throw new Error('Unexpected BGS comparison')
+    }
+    const [low, middle] = [p.centering, p.corners, p.edges].sort((a, b) => a - b)
+    if (p.grade !== Math.min(low + 0.5, middle)) throw new Error('Unexpected BGS comparison')
   }
   return value as unknown as GradeResponse
 }

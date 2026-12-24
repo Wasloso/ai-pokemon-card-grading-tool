@@ -834,3 +834,17 @@ test('review preview is optional and cannot replace a missing side or bypass gra
   card.review_preview.grade = 11
   assert.throws(() => parseGradeResponse(data, gradingId), /Unexpected grade/)
 })
+
+test('BGS comparison requires both sides and preserves centering', () => {
+  const data = gradingPayload(true)
+  const p = { method: 'fixed_centering_v1', centering: 9, corners: 8, edges: 9, grade: 8.5 }
+  data.grades.bgs_preview = p
+  assert.deepEqual(parseGradeResponse(data, gradingId).grades.bgs_preview, p)
+  for (const change of [{ grade: 9 }, { centering: 10 }, { edges: 10 }, { method: 'other' }]) {
+    data.grades.bgs_preview = { ...p, ...change }
+    assert.throws(() => parseGradeResponse(data, gradingId), /BGS comparison/)
+  }
+  const single = gradingPayload(false)
+  single.grades.bgs_preview = p
+  assert.throws(() => parseGradeResponse(single, gradingId), /BGS comparison/)
+})
