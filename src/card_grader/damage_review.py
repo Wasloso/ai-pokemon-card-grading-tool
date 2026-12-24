@@ -352,3 +352,128 @@ $('load').onchange=async e=>{
 progress();resetCards();
 </script></body></html>"""
 
+
+def _native_png(uri, rotated, mode):
+    from base64 import b64decode
+    from io import BytesIO
+
+    prefix = "data:image/png;base64,"
+    if not uri.startswith(prefix):
+        raise ValueError("Expected embedded PNG")
+    with Image.open(BytesIO(b64decode(uri[len(prefix):], validate=True))) as image:
+        if image.format != "PNG" or image.mode != mode:
+            raise ValueError("Wrong boundary image format")
+        return np.rot90(np.asarray(image), -int(rotated))
+
+
+def _painted_mask(item, answer, band):
+    """Sparse positive annotations, never infer negatives from unpainted pixels."""
+    x0, y0, x1, y1 = item["box"]
+    mask = np.full(band.shape, 255, dtype=np.uint8)
+    if answer is None:
+        return "unanswered", mask
+    label, points, zones = answer["label"], answer["points"], answer.get("zones", [])
+    if (label not in ("clear", "uncertain", "missed") or not isinstance(points, list)
+            or not isinstance(zones, list) or len(points) != len(zones)
+            or (label == "missed") != bool(points)):
+        raise ValueError("Invalid boundary answer")
+    for (x, y), zone in zip(points, zones):
+        if type(x) is not int or type(y) is not int or not (x0 <= x < x1 and y0 <= y < y1):
+            raise ValueError("Point outside source crop")
+        pos = y - y0, x - x0
+        if mask[pos] != 255 or zone not in ("inside", "outside") or band[pos] != (
+                128 if zone == "inside" else 64):
+            raise ValueError("Duplicate point or zone mismatch")
+        mask[pos] = 1 if zone == "inside" else 2
+    return label, mask
+
+
+def export_back_masks(review, labels, output, *, hold_out=(), seed=42):
+    """Reconstruct native crops from the exact offline batch without running its JS."""
+    import csv
+    from random import Random
+    from tempfile import TemporaryDirectory
+    import cv2
+    from card_grader.grading_engine import REGIONS
+
+    if output.exists():
+        raise ValueError("Choose a new output directory")
+    html = review.read_text(encoding="utf-8")
+    rows, _ = json.JSONDecoder().raw_decode(html.partition("const rows=")[2])
+    data = json.loads(labels.read_text(encoding="utf-8-sig"))
+    batch = hashlib.sha256(json.dumps(rows, ensure_ascii=True, separators=(",", ":"),
+                                      allow_nan=False).encode()).hexdigest()
+    if (not rows or data.get("version") != 1 or data.get("batch") != batch
+            or len(data["items"]) != len(rows)):
+        raise ValueError("Labels and review batch do not match")
+    cards = sorted({r["card"] for r in rows})
+    reserved = set(hold_out)
+    if not reserved.issubset(cards):
+        raise ValueError("Unknown hold-out card")
+    pool = sorted(set(cards) - reserved)
+    Random(seed).shuffle(pool)
+    folds = {card: i % 5 for i, card in enumerate(pool)}
+    records, seen = [], set()
+    output.parent.mkdir(exist_ok=True, parents=True)
+    with TemporaryDirectory(dir=output.parent) as tmp:
+        from pathlib import Path
+        root = Path(tmp) / "dataset"
+        for folder in ("images", "zones", "annotations"):
+            (root / folder).mkdir(parents=True)
+        for i, (row, item) in enumerate(zip(rows, data["items"])):
+            card, kind, name = row["card"], row["kind"], row["region"]
+            meta = {k: v for k, v in row.items() if k not in ("original", "band")}
+            if (meta != {k: v for k, v in item.items() if k != "answer"}
+                    or row["scope"] != "back_coverage" or row["side"] != "back"
+                    or name not in REGIONS.get(kind, ()) or (card, name) in seen):
+                raise ValueError(f"Invalid or duplicate region at index {i}")
+            seen.add((card, name))
+            image = _native_png(row["original"], row["rotated"], "RGB")
+            band = _native_png(row["band"], row["rotated"], "L")
+            x0, y0, x1, y1 = row["box"]
+            if (band.shape != (y1-y0, x1-x0) or image.shape[:2] != band.shape
+                    or not np.isin(band, (0, 64, 128, 255)).all()
+                    or int((band == 255).sum()) != row["pixels"]):
+                raise ValueError(f"Invalid crop or band at index {i}")
+            label, mask = _painted_mask(item, item["answer"], band)
+            # Contact is a diagnostic only. Connected brush marks are not verified defects.
+            near = cv2.dilate((band == 255).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            record = dict(card_id=card, kind=kind, region=name, x0=x0, y0=y0, x1=x1, y1=y1,
+                          fold=folds.get(card, ""), reserved=card in reserved, label=label,
+                          detected_px=row["pixels"], inside_px=int((mask == 1).sum()),
+                          outside_px=int((mask == 2).sum()),
+                          touching_px=int(((mask != 255) & near).sum()))
+            for folder, array in (("images", image), ("zones", band), ("annotations", mask)):
+                record[folder] = f"{folder}/{i:05d}.png"
+                Image.fromarray(array).save(root / record[folder])
+            records.append(record)
+        with (root / "regions.csv").open("x", encoding="utf-8", newline="") as out:
+            writer = csv.DictWriter(out, fieldnames=list(records[0]))
+            writer.writeheader()
+            writer.writerows(records)
+        summary = dict(batch=batch, seed=seed, cards=len(cards), reserved=sorted(reserved),
+                       folds=min(5, len(pool)), regions=len(records),
+                       annotations={"1": "marked_inside", "2": "marked_outside_needs_review",
+                                    "255": "ignore_unlabeled_including_detector_hits"},
+                       zones={"0": "excluded", "64": "outer_strip", "128": "measured",
+                              "255": "unverified_detection"},
+                       task="sparse_missed_whitening_review", negative_labels=False)
+        (root / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        root.rename(output)
+    return summary
+
+
+if __name__ == "__main__":
+    from argparse import ArgumentParser
+    from pathlib import Path
+
+    parser = ArgumentParser(description="Export sparse back whitening annotations")
+    for arg in ("review", "labels", "output"):
+        parser.add_argument("--" + arg, type=Path, required=True)
+    parser.add_argument("--hold-out", nargs="+", default=[])
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(export_back_masks(**vars(args)), indent=2))
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        parser.error(str(exc))

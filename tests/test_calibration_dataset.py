@@ -380,6 +380,34 @@ class TestCalibrationDataset(unittest.TestCase):
                 np.testing.assert_array_equal(codes == 64, region.boundary_mask & ~region.analysis_mask)
                 np.testing.assert_array_equal(codes >= 128, region.analysis_mask)
                 self.assertEqual(int((codes == 255).sum()), int(item["region"] == "left"))
+        from card_grader.damage_review import export_back_masks
+        review = self.root / "back.html"
+        write_audit(review, reverse, 1, boundary=True)
+        batch = review.read_text(encoding="utf-8").split('const batch="')[1].split('"')[0]
+        labels = self.root / "labels.json"
+        items = [dict({k: v for k, v in r.items() if k not in ("original", "band")}, answer=None)
+                 for r in reverse]
+        entry = next(r for r in items if r["region"] == "left")
+        box = entry["box"]
+        region = edges["left"]
+        y1, x1 = map(int, np.argwhere(region.boundary_mask & ~region.analysis_mask)[0])
+        entry["answer"] = dict(label="missed", points=[[box[0]+x1, box[1]+y1]], zones=["outside"])
+        self.write(labels.name, dict(version=1, batch=batch, items=items))
+        folder = self.root / "native"
+        export_back_masks(review, labels, folder, hold_out=["x"])
+        records = self.read("regions.csv", folder)
+        self.assertTrue(all(r["fold"] == "" for r in records))
+        row = next(r for r in records if r["region"] == "left")
+        with Image.open(folder / row["annotations"]) as image:
+            mask = np.asarray(image)
+            self.assertEqual(mask[y1, x1], 2)
+            self.assertEqual(mask[y, x], 255)
+            self.assertEqual(int((mask != 255).sum()), 1)
+        entry["answer"]["zones"] = ["inside"]
+        self.write(labels.name, dict(version=1, batch=batch, items=items))
+        with self.assertRaisesRegex(ValueError, "zone mismatch"):
+            export_back_masks(review, labels, self.output)
+        self.assertFalse(self.output.exists())
         entries["left"]["candidate_pixels"] = 0
         with self.assertRaisesRegex(ValueError, "mask mismatch"):
             list(audit_items("x", source, self.root, report))
