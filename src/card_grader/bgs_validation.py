@@ -10,7 +10,8 @@ from card_grader.centering_calibration import calibrate_centering
 from card_grader.edge_calibration import _metrics, calibrate_corners, calibrate_edges
 
 CRITERIA = ("centering", "corners", "edges")
-METHODS = ("baseline", "median_loo", "minimum", "limited_uplift", "middle")
+METHODS = ("baseline", "median_loo", "minimum", "limited_uplift", "middle",
+           "fixed_minimum", "fixed_limited_uplift", "fixed_middle")
 
 
 def _rows(path, required):
@@ -85,6 +86,7 @@ def _audit(cards, tables):
         row = dict(card_id=key, actual=_grade(card["card_actual"]), status=status,
                    strict_status=card["strict_status"], used_review_preview=card["used_review_preview"],
                    baseline=None, median_loo=None, minimum=None, limited_uplift=None, middle=None,
+                   centering_fixed=None, fixed_minimum=None, fixed_limited_uplift=None, fixed_middle=None,
                    below_range_causes=card["below_range_causes"])
         for kind in CRITERIA:
             row[kind + "_actual"] = _grade(card[kind + "_actual"])
@@ -96,6 +98,10 @@ def _audit(cards, tables):
                 raise ValueError(f"Missing held-out prediction for {key}")
             row["baseline"] = _grade(card["card_estimate"])
             row.update(_combine(predictions))
+            # Hold centering at the application's estimate for a paired comparison.
+            row["centering_fixed"] = _grade(card["centering_estimate"])
+            fixed = _combine([row["centering_fixed"], row["corners_loo"], row["edges_loo"]])
+            row.update({"fixed_" + name: grade for name, grade in fixed.items()})
         rows.append(row)
     numeric = [r for r in rows if r["status"] == "estimated"]
     if len(numeric) < 2:
@@ -128,7 +134,8 @@ def validate_bgs(source, output, *, metadata=None):
         below[kind] = dict(total=len(group), actual_ge_7=[
             r["card_id"] for r in group if r[prefix + "actual"] >= 7])
     report = dict(method="bgs_joint_loo_v1", experimental=True, surface_in_prediction=False,
-                  features=dict(centering="front_worst", corners="damage_ratio",
+                  features=dict(centering="front_worst", centering_fixed="centering_estimate",
+                                corners="damage_ratio",
                                 edges="median_of_three_edge_votes"),
                   counts=dict(Counter(r["status"] for r in rows)),
                   strict_counts=dict(Counter(r["strict_status"] for r in rows)),

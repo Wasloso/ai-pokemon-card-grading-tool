@@ -356,6 +356,19 @@ class TestCalibrationDataset(unittest.TestCase):
         path = self.root / "audit.html"
         write_audit(path, items, 1)
         self.assertEqual(path.read_text(encoding="utf-8").count("</script>"), 1)
+        from card_grader.damage_regions import extract_damage_regions
+        corners = extract_damage_regions(rgb, matrix)
+        report["whitening"]["regions"]["top_left"] = dict(
+            status="measured", analysis_pixels=int(corners["top_left"].analysis_mask.sum()))
+        outer = list(audit_items("x", source, None, report, boundary=True))
+        self.assertEqual(len(outer), 3)
+        for item in outer:
+            region = {**edges, **corners}[item["region"]]
+            with Image.open(BytesIO(b64decode(item["band"].split(",")[1]))) as image:
+                codes = np.rot90(np.asarray(image), -int(item["rotated"]))
+                np.testing.assert_array_equal(codes == 64, region.boundary_mask & ~region.analysis_mask)
+                np.testing.assert_array_equal(codes == 128, region.analysis_mask)
+                self.assertEqual(item["pixels"], int((codes == 64).sum()))
         entries["left"]["candidate_pixels"] = 0
         with self.assertRaisesRegex(ValueError, "mask mismatch"):
             list(audit_items("x", source, self.root, report))
@@ -539,12 +552,17 @@ class TestCalibrationDataset(unittest.TestCase):
                 row[kind + "_status"] = status
                 if i < 2:
                     tables[kind][key] = 9
+            row["centering_estimate"] = "8" if i < 2 else ""
             cards[key] = row
         rows, numeric = _audit(cards, tables)
+        self.assertEqual(rows[0]["minimum"], 9)
+        self.assertEqual(rows[0]["fixed_minimum"], 8)
+        self.assertEqual(rows[0]["fixed_limited_uplift"], 8.5)
         self.assertEqual(len(numeric), 2)
         for row in rows[2:]:
             self.assertIsNone(row["minimum"])
             self.assertIsNone(row["limited_uplift"])
+            self.assertIsNone(row["fixed_minimum"])
         del tables["edges"]["0"]
         with self.assertRaisesRegex(ValueError, "Missing held-out"):
             _audit(cards, tables)

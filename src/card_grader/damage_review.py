@@ -11,8 +11,10 @@ from card_grader.front_review import _png, review_items
 from card_grader.images import load_image
 
 
-def audit_items(card, source, directory, report):
+def audit_items(card, source, directory, report, *, boundary=False):
     if report["card_side"] == "back":
+        if boundary:
+            return
         for item in review_items(card, source, directory, report):
             yield dict(side="back", **item)
         return
@@ -25,30 +27,44 @@ def audit_items(card, source, directory, report):
             continue
         for name, region in extract(image, matrix).items():
             entry = entries.get(name, {})
-            if entry.get("status") != "measured" or not entry.get("mask"):
+            if entry.get("status") != "measured":
                 continue
-            with Image.open(directory / entry["mask"]) as file:
-                found = np.asarray(file.convert("L")) > 0
             band = region.analysis_mask
-            if (band.shape != found.shape or np.any(found & ~band)
-                    or int(band.sum()) != entry["analysis_pixels"]
-                    or int(found.sum()) != entry["candidate_pixels"]):
-                raise ValueError(f"Front mask mismatch for {card} {name}")
-            # One channel stores outside (0), evaluated (128) and detected (255).
-            codes = np.where(found, 255, np.where(band, 128, 0)).astype(np.uint8)
+            if boundary:
+                if int(band.sum()) != entry["analysis_pixels"]:
+                    raise ValueError(f"Front mask mismatch for {card} {name}")
+                # Keep the uncertainty strip separate from automatic detections.
+                strip = region.boundary_mask & ~band
+                if not strip.any():
+                    continue
+                codes = np.where(strip, 64, np.where(band, 128, 0)).astype(np.uint8)
+                pixels = int(strip.sum())
+            else:
+                if not entry.get("mask"):
+                    continue
+                with Image.open(directory / entry["mask"]) as file:
+                    found = np.asarray(file.convert("L")) > 0
+                if (band.shape != found.shape or np.any(found & ~band)
+                        or int(band.sum()) != entry["analysis_pixels"]
+                        or int(found.sum()) != entry["candidate_pixels"]):
+                    raise ValueError(f"Front mask mismatch for {card} {name}")
+                codes = np.where(found, 255, np.where(band, 128, 0)).astype(np.uint8)
+                pixels = int(found.sum())
             turns = int(name in ("left", "right"))
             yield dict(card=card, side="front", kind=kind, region=name,
                        layout=report["layout_assessment"]["candidate"],
                        box=region.crop.bounds, rotated=bool(turns),
                        original=_png(np.rot90(region.crop.image, turns)),
-                       band=_png(np.rot90(codes, turns)), pixels=int(found.sum()))
+                       band=_png(np.rot90(codes, turns)), pixels=pixels,
+                       **({"scope": "outer_boundary"} if boundary else {}))
 
 
-def write_audit(path, items, total):
+def write_audit(path, items, total, *, boundary=False):
     payload = json.dumps(items, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
     fingerprint = hashlib.sha256(payload.encode()).hexdigest()
     with path.open("x", encoding="utf-8") as out:
         out.write(_PAGE)
+        out.write("const boundary=" + json.dumps(boundary) + ";\n")
         out.write("const batch=" + json.dumps(fingerprint) + ", total=" + str(total) + ";\n")
         out.write("const rows=" + payload.replace("<", r"\u003c") + ";\n")
         out.write(_JS)
@@ -94,6 +110,14 @@ bottom_left:'Lewy dolny',bottom_right:'Prawy dolny'};
 const labels={clear:'Brak pominięć',missed:'Pominięte zużycie',wear:'Widoczne zużycie',reflection:'Odblask lub slab',
 other:'Inny artefakt',uncertain:'Niepewne'};
 const options={front:['clear','uncertain'],back:['wear','reflection','other','uncertain']};
+const pointLabel=boundary?'outside_mask':'missed';
+if(boundary){
+ document.title=document.querySelector('h1').textContent='Awers · kontrola granicy maski';
+ $('side').hidden=true;
+ $('overlay').parentNode.lastChild.textContent=' Pokaż pomarańczowy pas';
+ labels.outside_mask='Wybielenie poza maską';
+ labels.clear='Brak wybieleń poza maską';
+}
 const key='whitening:'+batch, fronts=rows.filter(r=>r.side==='front').length;
 let answers=rows.map(()=>null), list=[], pos=0, token=0, active=null, original, marked, codes;
 function source(r,x,y){return r.rotated?[r.box[2]-1-y,r.box[1]+x]:[r.box[0]+x,r.box[1]+y]}
@@ -102,7 +126,7 @@ function check(a,i){
  if(a===null)return true;
  const r=rows[i];
  if(!a||!Array.isArray(a.points))return false;
- if(a.label==='missed')return r.side==='front'&&a.points.length>0&&a.points.every(p=>Array.isArray(p)&&p.length===2&&
+ if(a.label===pointLabel)return r.side==='front'&&a.points.length>0&&a.points.every(p=>Array.isArray(p)&&p.length===2&&
  p.every(Number.isInteger)&&p[0]>=r.box[0]&&p[0]<r.box[2]&&p[1]>=r.box[1]&&p[1]<r.box[3]);
  return options[r.side].includes(a.label)&&!a.points.length;
 }
@@ -110,7 +134,7 @@ function valid(a){return Array.isArray(a)&&a.length===rows.length&&a.every(check
 try{const a=JSON.parse(localStorage.getItem(key));if(valid(a))answers=a}catch{}
 function progress(){
  const done=answers.filter(Boolean).length;
- $('summary').textContent=total+' kart · '+fronts+' z '+(8*total)+' regionów frontu z pomiarem · '+(rows.length-fronts)+' wykryć na rewersie · oceniono '+done+' / '+rows.length;
+ $('summary').textContent=boundary?total+' kart · oceniono '+done+' / '+rows.length+' regionów awersu':total+' kart · '+fronts+' z '+(8*total)+' regionów frontu z pomiarem · '+(rows.length-fronts)+' wykryć na rewersie · oceniono '+done+' / '+rows.length;
  $('bar').max=rows.length||1;$('bar').value=done;
 }
 function store(){
@@ -124,6 +148,7 @@ function draw(){
  if(front){
   const im=ctx.getImageData(0,0,canvas.width,canvas.height), d=im.data;
   for(let i=0;i<d.length;i+=4){
+   if(boundary&&codes[i]===64&&$('overlay').checked){d[i]=.55*d[i]+115;d[i+1]=.55*d[i+1]+68;d[i+2]*=.55}
    if(codes[i]===255&&$('overlay').checked){d[i]=255;d[i+1]=0;d[i+2]=98}
    if(!codes[i]&&$('dim').checked){d[i]*=.34;d[i+1]*=.34;d[i+2]*=.34}
   }
@@ -157,7 +182,7 @@ async function show(){
  const front=r.side==='front';
  $('title').textContent=r.card+' · '+words[r.region]+(front?'':' #'+r.component)+' · '+r.pixels+' px';
  $('shade').hidden=!front;
- $('guide').textContent=front?'Kliknij pominięte wybielenie w jasnym pasie. Różowy oznacza wykrycie, turkusowy okrąg oznacza Twój punkt.'+(r.rotated?' Krawędź obrócona o 90° w lewo.':''):
+ $('guide').textContent=boundary?'Klikaj tylko wybielenia karty w pomarańczowym pasie poza pomiarem. Pomiń plastik i odblaski. Wyłącz kolor, aby sprawdzić szczegóły.'+(r.rotated?' Krawędź obrócona o 90° w lewo.':''):front?'Kliknij pominięte wybielenie w jasnym pasie. Różowy oznacza wykrycie, turkusowy okrąg oznacza Twój punkt.'+(r.rotated?' Krawędź obrócona o 90° w lewo.':''):
  'Oceń jedno wykrycie zaznaczone na różowo. Wyłącz maskę, aby zobaczyć oryginał.';
  const [base,mask]=await Promise.all([load(r.original),load(front?r.band:r.marked)]);
  if(token!==version)return;
@@ -170,11 +195,12 @@ canvas.onclick=e=>{
  if(active===null||rows[active].side!=='front')return;
  const b=canvas.getBoundingClientRect(),x=Math.floor((e.clientX-b.left)*canvas.width/b.width),y=Math.floor((e.clientY-b.top)*canvas.height/b.height);
  const v=codes[4*(y*canvas.width+x)];
- if(v!==128){$('state').textContent=v===255?'Ten piksel jest już wykryty.':'Punkt poza obszarem pomiaru.';return}
+ if(boundary&&v!==64){$('state').textContent=v===128?'Ten piksel jest już w obszarze pomiaru.':'Punkt poza pasem kontrolnym.';return}
+ if(!boundary&&v!==128){$('state').textContent=v===255?'Ten piksel jest już wykryty.':'Punkt poza obszarem pomiaru.';return}
  const points=answers[active]?.points||[];
  const p=source(rows[active],x,y);
  if(!points.some(q=>q[0]===p[0]&&q[1]===p[1]))points.push(p);
- answers[active]={label:'missed',points};store();draw()
+ answers[active]={label:pointLabel,points};store();draw()
 };
 function filter(){
  list=rows.map((r,i)=>i).filter(i=>rows[i].side===$('side').value&&(!$('type').value||rows[i].kind===$('type').value)&&(!$('card').value||rows[i].card===$('card').value));
@@ -193,7 +219,7 @@ $('pending').onclick=()=>{const p=list.findIndex(i=>!answers[i]);if(p<0)return a
 $('clear').onclick=()=>{if(active!==null){answers[active]=null;store();draw()}};
 $('save').onclick=()=>{
  const data={version:1,batch,items:rows.map(({original,marked,band,...meta},i)=>({...meta,answer:answers[i]}))};
- const a=document.createElement('a');a.download='damage_labels.json';
+ const a=document.createElement('a');a.download=boundary?'boundary_labels.json':'damage_labels.json';
  a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
 };
 $('load').onchange=async e=>{

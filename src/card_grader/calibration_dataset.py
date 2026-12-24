@@ -448,7 +448,7 @@ def _bgs_damage_rows(reports, comparison):
     return summaries, regions
 
 
-def compare_bgs(metadata, images_root, output, *, review_front=False, review_damage=False):
+def compare_bgs(metadata, images_root, output, *, review_front=False, review_damage=False, review_boundary=False):
     """Evaluate the paired photo layout of metadata.csv without training on labels."""
     from card_grader.analysis import analyze_card
     from card_grader.geometry import CardOutlineNotFoundError
@@ -490,9 +490,9 @@ def compare_bgs(metadata, images_root, output, *, review_front=False, review_dam
 
     if review_front or review_damage:
         from tempfile import TemporaryDirectory
-    if review_damage:
+    if review_damage or review_boundary:
         from card_grader.damage_review import audit_items, write_audit
-    audit = []
+    audit, boundary = [], []
     if review_front:
         from card_grader.front_review import review_items, write_review
     items = []
@@ -513,6 +513,8 @@ def compare_bgs(metadata, images_root, output, *, review_front=False, review_dam
                         reports.append(report)
                 else:
                     reports.append(analyze_card(path, None, **options))
+                if review_boundary and side == "front":
+                    boundary.extend(audit_items(row["card_id"], path, None, reports[-1], boundary=True))
             except CardOutlineNotFoundError:
                 missing.append(side)
         try:
@@ -526,6 +528,8 @@ def compare_bgs(metadata, images_root, output, *, review_front=False, review_dam
         regions.extend(entries)
 
     output.mkdir(parents=True, exist_ok=False)
+    if review_boundary:
+        write_audit(output / "boundary_review.html", boundary, len(rows), boundary=True)
     if review_damage:
         write_audit(output / "damage_review.html", audit, len(rows))
     if review_front:
@@ -650,6 +654,8 @@ def main():
                         help="Fit and cross-validate BGS corner thresholds from bgs_damage.csv")
     source.add_argument("--calibrate-edges", type=Path, help="Fit and cross-validate BGS edge thresholds from bgs_damage.csv")
     source.add_argument("--bgs-damage", type=Path, help="Analyze exported bgs_damage.csv")
+    parser.add_argument("--review-boundary", action="store_true",
+                        help="Review unmeasured pixels along the front boundary separately")
     parser.add_argument("--review-damage", action="store_true",
                         help="Review front regions and back detections offline")
     parser.add_argument("--review-front", action="store_true", help="Export offline front mask review")
@@ -663,8 +669,10 @@ def main():
         if args.bgs_metadata:
             summary = compare_bgs(args.bgs_metadata, args.images_root or args.bgs_metadata.parent,
                                   args.output, review_front=args.review_front,
-                                  review_damage=args.review_damage)
+                                  review_damage=args.review_damage, review_boundary=args.review_boundary)
         else:
+            if args.review_boundary:
+                parser.error("--review-boundary requires --bgs-metadata")
             if args.review_damage:
                 parser.error("--review-damage requires --bgs-metadata")
             if args.review_front:
