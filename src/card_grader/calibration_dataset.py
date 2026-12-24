@@ -587,7 +587,7 @@ def _rank_summary(pairs, seed, draws=2000):
                                           [y for _, y in high_grades]))
 
 
-def analyze_bgs_damage(source: Path, output: Path, *, seed=42):
+def analyze_bgs_damage(source: Path, output: Path, *, seed=42, compare=False):
     """Compare measured damage with BGS subgrades on the same cards across sides."""
     if output.exists():
         raise ValueError("Choose a new output directory")
@@ -636,7 +636,38 @@ def analyze_bgs_damage(source: Path, output: Path, *, seed=42):
                 results.append(dict(kind=kind, side=side, metric=metric,
                                     complete_cards=len(cards), seed=seed,
                                     **_rank_summary(pairs, seed)))
+    if compare:
+        from card_grader.edge_calibration import CORNER_FEATURES, FEATURES, _read, compare_measurements
+        comparisons = {}
+        for kind, features in (("corners", CORNER_FEATURES), ("edges", FEATURES)):
+            eligible, _ = _read(source, kind, features)
+            cards = sorted(eligible, key=lambda c: c["card_id"].casefold())
+            candidates = [r for r in results if r["kind"] == kind]
+            columns = []
+            for result in candidates:
+                prefix = "" if result["side"] == "both" else result["side"] + "_"
+                column = prefix + result["metric"]
+                values = [groups[kind][c["card_id"].casefold()][0][column] for c in cards]
+                # Drop an optional feature rather than comparing unequal cohorts.
+                if all(v.strip() for v in values):
+                    columns.append(column)
+                    for card, value in zip(cards, values):
+                        card[column] = float(value)
+            reference = ("damage_ratio",) if kind == "corners" else FEATURES
+            comparison = compare_measurements(cards, columns, reference)
+            comparisons[kind] = comparison
+            for result in candidates:
+                prefix = "" if result["side"] == "both" else result["side"] + "_"
+                key = prefix + result["metric"]
+                scores = comparison["scores"]
+                for field in scores["reference"]:
+                    result["loo_" + field] = scores.get(key, {}).get(field)
+                result["reference_mae"] = scores["reference"]["mae"]
+                result["nested_selections"] = sum(f["selected"] == key for f in comparison["folds"])
     output.mkdir(parents=True, exist_ok=False)
+    if compare:
+        (output / "damage_loo.json").write_text(
+            json.dumps(comparisons, indent=2, allow_nan=False), encoding="utf-8")
     with (output / "bgs_correlations.csv").open("x", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(results[0]))
         writer.writeheader()
@@ -660,6 +691,8 @@ def main():
                         help="Fit and cross-validate BGS corner thresholds from bgs_damage.csv")
     source.add_argument("--calibrate-edges", type=Path, help="Fit and cross-validate BGS edge thresholds from bgs_damage.csv")
     source.add_argument("--bgs-damage", type=Path, help="Analyze exported bgs_damage.csv")
+    parser.add_argument("--compare-measurements", action="store_true",
+                        help="Include nested card-level validation with --bgs-damage")
     parser.add_argument("--review-back-boundary", action="store_true",
                         help="Review missed back whitening inside and just outside the measurement mask")
     parser.add_argument("--review-boundary", action="store_true",
@@ -671,6 +704,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="New output directory")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
+    if args.compare_measurements and not args.bgs_damage:
+        parser.error("--compare-measurements requires --bgs-damage")
     if args.surface_metadata and not args.validate_bgs:
         parser.error("--surface-metadata requires --validate-bgs")
     try:
@@ -703,7 +738,8 @@ def main():
                 from card_grader.edge_calibration import calibrate_corners
                 summary = calibrate_corners(args.calibrate_corners, args.output)
             elif args.bgs_damage:
-                summary = analyze_bgs_damage(args.bgs_damage, args.output, seed=args.seed)
+                summary = analyze_bgs_damage(args.bgs_damage, args.output, seed=args.seed,
+                                             compare=args.compare_measurements)
             else:
                 summary = prepare_dataset(args.manifest, args.output, seed=args.seed)
     except (ValueError, OSError, csv.Error) as exc:

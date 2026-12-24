@@ -123,6 +123,47 @@ def _metrics(rows, field):
                 within_one=sum(abs(e) <= 1 for e in errors))
 
 
+def compare_measurements(cards, columns, reference):
+    """Leave a whole card out, including during selection of the single best feature.
+
+    Columns must be complete on a common cohort. The reference reproduces
+    the 38.23 recipe, refitting its thresholds inside each outer split.
+    """
+    if len(cards) < MIN_SUPPORT + 2 or not set(reference).issubset(columns):
+        raise ValueError("Need six paired cards and the reference features")
+    if len({c["card_id"].casefold() for c in cards}) != len(cards):
+        raise ValueError("Duplicate card in damage comparison")
+    for c in cards:
+        if any(not isfinite(c[k]) or c[k] < 0 for k in columns):
+            raise ValueError("Invalid damage measurement")
+    n = len(cards)
+    losses = [{key: 0. for key in columns} for _ in cards]
+    # One fit per unordered pair suffices for both possible inner/outer orders.
+    for i in range(n):
+        for j in range(i):
+            train = [c for k, c in enumerate(cards) if k != i and k != j]
+            models = _models(train, columns)
+            for outer, inner in ((i, j), (j, i)):
+                _, votes = _predict(models, cards[inner], columns)
+                for key, vote in votes.items():
+                    losses[outer][key] += abs(vote - cards[inner]["actual"])
+    folds = []
+    for i, card in enumerate(cards):
+        models = _models(cards[:i] + cards[i+1:], columns)
+        _, votes = _predict(models, card, columns)
+        # Stable tie break by declared column order, never by held-out error.
+        selected = min(columns, key=losses[i].get)
+        folds.append(dict(card_id=card["card_id"], actual=card["actual"],
+                          reference=median(votes[key] for key in reference),
+                          selected=selected, nested=votes[selected], **votes))
+    scores = {}
+    for key in ("reference", "nested", *columns):
+        delta = [abs(r[key] - r["actual"]) - abs(r["reference"] - r["actual"]) for r in folds]
+        scores[key] = dict(**_metrics(folds, key), improved=sum(d < 0 for d in delta),
+                           tied=delta.count(0), worse=sum(d > 0 for d in delta))
+    return dict(scores=scores, folds=folds)
+
+
 def calibrate_edges(source, output):
     return _calibrate(source, output, "edges", FEATURES)
 

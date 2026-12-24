@@ -510,6 +510,25 @@ class TestCalibrationDataset(unittest.TestCase):
                 run(self.root / "invalid")
             self.assertFalse((self.root / "invalid").exists())
 
+    def test_nested_damage_selection_excludes_held_out_label(self):
+        from card_grader.edge_calibration import compare_measurements
+
+        cards = [dict(card_id=str(i), actual=9 if i < 5 else 8, area=i, count=i % 2)
+                 for i in range(10)]
+        def held_out():
+            result = compare_measurements(cards, ("area", "count"), ("count",))
+            return result["folds"][0]
+        before = held_out()
+        cards[0]["actual"] = 7
+        after = held_out()
+        for key in ("selected", "nested", "reference", "area", "count"):
+            self.assertEqual(before[key], after[key])
+        self.assertEqual(before["selected"], "area")
+        self.assertEqual(before["nested"], 9)
+        cards[1]["card_id"] = "0"
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            held_out()
+
     def test_joint_validation_uses_paired_folds_and_surface_only_for_audit(self):
         from unittest.mock import patch
         from card_grader.bgs_validation import validate_bgs, _combine
@@ -534,6 +553,13 @@ class TestCalibrationDataset(unittest.TestCase):
                 writer.writeheader()
                 writer.writerows(entries)
         rewrite(damage[::-1])
+        from card_grader.calibration_dataset import analyze_bgs_damage
+        comparison = self.root / "measurements"
+        analyze_bgs_damage(self.output / "bgs_damage.csv", comparison, compare=True)
+        results = json.loads((comparison / "damage_loo.json").read_text(encoding="utf-8"))
+        self.assertEqual(results["edges"]["scores"]["nested"]["mae"], 0)
+        self.assertEqual(results["corners"]["scores"]["reference"]["n"], 7)
+        self.assertEqual(len(self.read("bgs_correlations.csv", comparison)), 42)
         first = self.root / "joint"
         second = self.root / "joint2"
         result = validate_bgs(self.output, first, metadata=self.manifest)
