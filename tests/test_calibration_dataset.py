@@ -405,6 +405,43 @@ class TestCalibrationDataset(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             run(self.root / "dup")
 
+    def test_corner_calibration_compares_features_and_excludes_non_numeric_results(self):
+        from card_grader.edge_calibration import calibrate_corners, predict_corners
+
+        header = ("card_id,kind,metrics_complete,complete_regions,subgrade_actual,"
+                  "estimate_status,subgrade_estimate,component_count,affected_regions,damage_ratio")
+        records = [f"c{i},corners,True,8,{9 if i < 5 else 8},estimated,8,2,1,"
+                   f"{.001 if i < 5 else .003}" for i in range(10)]
+        records += ["c0,edges,True,8,10,estimated,9,0,0,0",
+                    "a,corners,False,4,8,incomplete,,,,",
+                    "b,corners,True,8,7.5,below_modeled_range,,15,6,.006"]
+
+        def run(folder):
+            self.manifest.write_text("\n".join([header] + records), encoding="utf-8")
+            return calibrate_corners(self.manifest, folder)
+
+        result = run(self.output)
+        self.assertEqual(result["loo"]["n"], 10)
+        self.assertEqual(result["below_range_actual_ge_7"], 1)
+        self.assertEqual(result["by_feature"]["damage_ratio"]["mae"], 0)
+        self.assertGreater(result["by_feature"]["affected_regions"]["mae"], 0)
+        report = json.loads((self.output / "corners_thresholds.json").read_text())
+        model = report["full_fit"]
+        limit = model["damage_ratio"][0]["max_inclusive"]
+        values = dict(affected_regions=1, component_count=2, damage_ratio=limit)
+        self.assertEqual(predict_corners(model, values)[1]["damage_ratio"], 9)
+        self.assertEqual(len(self.read("corners_loo.csv")), 10)
+        records[0] = "c0,corners,True,8,7,estimated,10,2,1,.001"
+        other = self.root / "other"
+        run(other)
+        alternate = json.loads((other / "corners_thresholds.json").read_text())
+        self.assertEqual(report["folds"][0], alternate["folds"][0])
+        for bad in ("2,3,.001", "2,1.5,.001", "9,9,.001", "2,1,1.1", "2,1,nan"):
+            records[0] = "c0,corners,True,8,7,estimated,10," + bad
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                run(self.root / "invalid")
+            self.assertFalse((self.root / "invalid").exists())
+
     def test_bgs_metadata_guards(self):
         for name in ("front.png", "back.png"):
             (self.root / name).touch()

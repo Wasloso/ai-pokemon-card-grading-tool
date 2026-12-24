@@ -630,6 +630,8 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--manifest", type=Path)
     source.add_argument("--bgs-metadata", type=Path, help="Compare paired photos against BGS labels")
+    source.add_argument("--calibrate-corners", type=Path,
+                        help="Fit and cross-validate BGS corner thresholds from bgs_damage.csv")
     source.add_argument("--calibrate-edges", type=Path, help="Fit and cross-validate BGS edge thresholds from bgs_damage.csv")
     source.add_argument("--bgs-damage", type=Path, help="Analyze exported bgs_damage.csv")
     parser.add_argument("--review-damage", action="store_true",
@@ -654,6 +656,9 @@ def main():
             if args.calibrate_edges:
                 from card_grader.edge_calibration import calibrate_edges
                 summary = calibrate_edges(args.calibrate_edges, args.output)
+            elif args.calibrate_corners:
+                from card_grader.edge_calibration import calibrate_corners
+                summary = calibrate_corners(args.calibrate_corners, args.output)
             elif args.bgs_damage:
                 summary = analyze_bgs_damage(args.bgs_damage, args.output, seed=args.seed)
             else:
