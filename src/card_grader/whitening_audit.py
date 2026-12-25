@@ -90,7 +90,102 @@ def _summary(records):
     return result
 
 
-def audit(dataset, metadata, images_root, output):
+def _recovery_masks(rgb, detected, trace):
+    """Offline blue-slab experiment. Only reconsider the contrast gate."""
+    import cv2
+    from card_grader.whitening import _components
+
+    rejected = trace.get("slab_contrast", np.zeros_like(detected))
+    # Evaluate geometry before clipping a streak to its bright tip.
+    full = detected | trace["slab_filter"] | trace["reflection"]
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(full.astype(np.uint8), connectivity=8)
+    width, height, area = stats[:, 2:].T
+    span = np.maximum(width, height)
+    thin = (span >= 8) & ((area <= 2 * span) | (span > 3 * np.minimum(width, height)))
+    compact = (~thin & (area >= 2) & (span <= 8) & (area >= .45 * width * height)
+               & (span <= 2.5 * np.minimum(width, height)))
+    white = rgb.min(axis=2).astype(np.float32)
+    value = rgb.max(axis=2).astype(np.float32)
+    eligible = (rejected & ~thin[labels] & ~trace["reflection"] & ~detected
+                & (white >= .72 * value) & (trace["delta_l"] >= 14))
+    neighbor = cv2.dilate(detected.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    adjacent = eligible & neighbor
+    # Require a neutral peak and two connected pixels for an isolated chip.
+    peak = eligible & compact[labels] & (white >= .82 * value) & (trace["delta_l"] >= 20)
+    isolated = _components(peak, 2)
+    return dict(adjacent=adjacent, compact=isolated, combined=adjacent | isolated)
+
+
+def _experiment(rows, damage, reserved):
+    from card_grader.edge_calibration import FEATURES, _models, _predict, _metrics
+    from card_grader.grading_engine import REGIONS
+    from card_grader.bgs_validation import _EDGE_LIMITS, _CORNER_RATIO
+
+    reference = {}
+    with damage.open(encoding="utf-8-sig", newline="") as stream:
+        for r in csv.DictReader(stream):
+            key = r["card_id"], r["kind"]
+            if key in reference:
+                raise ValueError("Duplicate BGS measurement")
+            reference[key] = r
+    variants = ("baseline", "adjacent", "compact", "combined")
+    report, predictions = {}, []
+    for group, held in (("main", False), ("reserved", True)):
+        report[group] = {}
+        for variant in variants:
+            subset = [r for r in rows if r["variant"] == variant and (r["card_id"] in reserved) == held]
+            report[group][variant] = dict(
+                added=sum(r["added"] for r in subset),
+                marked=sum(r["marked"] for r in subset),
+                marked_cards=len({r["card_id"] for r in subset if r["marked"]}),
+                clear_px=sum(r["added"] for r in subset if r["label"] == "clear"),
+                clear_regions=sum(r["added"] > 0 and r["label"] == "clear" for r in subset))
+    report["subgrades"] = {}
+    for kind in REGIONS:
+        features = FEATURES if kind == "edges" else ("damage_ratio",)
+        grouped = {}
+        for row in rows:
+            if row["kind"] == kind:
+                grouped.setdefault((row["card_id"], row["variant"]), []).append(row)
+        scores = []
+        for card in sorted({k[0] for k in grouped}):
+            ref = reference[card, kind]
+            if card in reserved or ref["metrics_complete"] != "True" or ref["estimate_status"] != "estimated":
+                continue
+            entry = dict(card_id=card, kind=kind, actual=float(ref["subgrade_actual"]))
+            for variant in variants:
+                parts = grouped[card, variant]
+                if {p["region"] for p in parts} != set(REGIONS[kind]):
+                    raise ValueError("Incomplete back regions")
+                values = {}
+                for key in ("damage_area_mm2", "evaluated_area_mm2", "component_count", "damaged_length_mm"):
+                    if kind == "corners" and key == "damaged_length_mm":
+                        continue
+                    back = sum(p[key] for p in parts)
+                    if variant == "baseline" and not np.isclose(back, float(ref["back_" + key]), atol=1e-8):
+                        raise ValueError(f"Stale BGS export for {card} {kind} {key}")
+                    values[key] = float(ref["front_" + key]) + back
+                values["damage_ratio"] = values["damage_area_mm2"] / values["evaluated_area_mm2"]
+                entry[variant] = dict(actual=entry["actual"], **values)
+            scores.append(entry)
+        if len(scores) < 5:
+            raise ValueError("Need five eligible non-reserved cards per criterion")
+        outcomes = [dict(card_id=r["card_id"], kind=kind, actual=r["actual"]) for r in scores]
+        for variant in variants:
+            cards = [r[variant] for r in scores]
+            for i, card in enumerate(cards):
+                model = _models(cards[:i] + cards[i+1:], features)
+                outcomes[i][variant] = _predict(model, card, features)[0]
+                outcomes[i]["fixed_" + variant] = (
+                    median(9 if card[k] <= v else 8 for k, v in _EDGE_LIMITS.items())
+                    if kind == "edges" else 9 if card["damage_ratio"] <= _CORNER_RATIO else 8)
+        report["subgrades"][kind] = {key: _metrics(outcomes, key)
+                                     for v in variants for key in (v, "fixed_" + v)}
+        predictions.extend(outcomes)
+    return report, predictions
+
+
+def audit(dataset, metadata, images_root, output, *, compare_slab=None):
     if output.exists():
         raise ValueError("Choose a new output directory")
     with metadata.open(encoding="utf-8-sig", newline="") as stream:
@@ -106,7 +201,7 @@ def audit(dataset, metadata, images_root, output):
     if (len(rows) != info["regions"] or len(cards) != info["cards"] or not cards
             or len({(r["card_id"], r["region"]) for r in rows}) != len(rows)):
         raise ValueError("Missing or repeated regions")
-    records, filters = [], []
+    records, filters, experiments = [], [], []
     for card in cards:
         path = paths[card]
         report = analyze_card(path, None, side="back", whitening_enabled=True, edge_whitening=True)
@@ -139,13 +234,37 @@ def audit(dataset, metadata, images_root, output):
                 counts[key + "_px"] = int(trace[key].sum()) if key in trace else 0
                 counts[key + "_marked_px"] = sum(r["stage"] == key for r in pixels)
             filters.append(counts)
+            if compare_slab:
+                from card_grader.damage_metrics import measure_damage
+                if not slab:
+                    raise ValueError("Slab comparison requires slab captures")
+                painted = _png(dataset, row["annotations"]) == 1
+                variants = dict(baseline=np.zeros_like(result.mask),
+                                **_recovery_masks(region.crop.image, result.mask, trace))
+                for variant, added in variants.items():
+                    metrics = measure_damage(region, result.mask | added, region.analysis_mask, matrix, name)
+                    if metrics["status"] != "measured":
+                        raise ValueError(f"Missing damage metrics for {card} {name}")
+                    experiments.append(dict(card_id=card, kind=row["kind"], region=name,
+                        variant=variant, label=row["label"], reserved=row["reserved"],
+                        added=int(added.sum()), marked=int((added & painted).sum()),
+                        **{k: metrics[k] for k in ("damage_area_mm2", "evaluated_area_mm2",
+                                                   "component_count", "damaged_length_mm")}))
     summary = dict(batch=info["batch"], verified_regions=len(rows))
     for group, reserved in (("main", "False"), ("reserved", "True")):
         subset = [r for r in records if r["reserved"] == reserved]
         summary[group] = {kind: _summary([r for r in subset if r["kind"] == kind])
                           for kind in ("edges", "corners")}
         summary[group]["both"] = _summary(subset)
+    if compare_slab:
+        summary["experiment"], predictions = _experiment(experiments, compare_slab, set(info["reserved"]))
     output.mkdir(parents=True, exist_ok=False)
+    if compare_slab:
+        for name, table in (("slab_regions.csv", experiments), ("slab_loo.csv", predictions)):
+            with (output / name).open("x", encoding="utf-8", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=list(table[0]))
+                writer.writeheader()
+                writer.writerows(table)
     with (output / "filters.csv").open("x", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(filters[0]))
         writer.writeheader()
@@ -161,6 +280,7 @@ def audit(dataset, metadata, images_root, output):
 
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--compare-slab", type=Path, help="Paired bgs_damage.csv for offline recovery trials")
     for key in ("dataset", "metadata", "images-root", "output"):
         parser.add_argument("--" + key, required=True, type=Path)
     try:

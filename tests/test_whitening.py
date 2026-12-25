@@ -206,3 +206,30 @@ def test_blue_streak_needs_reference_continuation_and_multiple_interior_fragment
     assert not _blue_streaks(region, mask & (y <= positions[1]), white).any()
     white[line & region.reference_mask] = 42
     assert not _blue_streaks(region, mask, white).any()
+
+
+def test_slab_replay_recovers_compact_and_adjacent_but_rejects_streaks():
+    from card_grader.whitening_audit import _recovery_masks
+
+    detected = np.zeros((20, 20), bool)
+    detected[2, 2:4] = True
+    rejected = np.zeros_like(detected)
+    rejected[2, 4] = True
+    rejected[6:8, 6:8] = True
+    rejected[12, 1:15] = True
+    rejected[17, 1:4] = True
+    reflection = np.zeros_like(rejected)
+    reflection[17, 1:4] = True
+    trace = dict(slab_contrast=rejected, slab_filter=rejected, reflection=reflection,
+                 delta_l=np.full(rejected.shape, 24.))
+    rgb = np.full((*detected.shape, 3), 205, np.uint8)
+    before = detected.copy()
+    masks = _recovery_masks(rgb, detected, trace)
+    assert masks["adjacent"].sum() == 1 and masks["adjacent"][2, 4]
+    assert masks["compact"].sum() == 4 and masks["compact"][6:8, 6:8].all()
+    assert masks["combined"].sum() == 5
+    assert not (masks["combined"] & (detected | reflection)).any()
+    assert not masks["combined"][12].any()
+    np.testing.assert_array_equal(detected, before)
+    trace["delta_l"].fill(0)
+    assert not _recovery_masks(rgb, detected, trace)["combined"].any()
