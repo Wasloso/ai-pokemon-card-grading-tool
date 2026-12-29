@@ -538,6 +538,34 @@ class TestCalibrationDataset(unittest.TestCase):
                 run(self.root / "invalid")
             self.assertFalse((self.root / "invalid").exists())
 
+    def test_wear_thresholds_hold_out_all_four_corners_and_keep_ties_clean(self):
+        from card_grader.wear_audit import _select, threshold_audit
+
+        self.write("summary.json", dict(reserved=["z"], batch="example", model="test",
+                                        color_mode="grayscale", threshold=.5))
+        rows = []
+        for card in "abcz":
+            for name, score in zip(REGIONS["corners"], (.8, .5, .2, .1)):
+                rows.append(dict(card_id=card, region=name, reserved=card == "z",
+                                 worn_probability=score, worn=score > .5, detected=False,
+                                 reviewed_wear=False, review="missed" if score >= .5 else "clear"))
+        with (self.root / "corners.csv").open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+        report = threshold_audit(self.root, self.output)
+        self.assertEqual(report["corners"], 12)
+        self.assertEqual(report["original"]["reported_worn"], 3)
+        self.assertEqual(report["held_out"]["reported_worn"], 6)
+        decisions = self.read("corner_decisions.csv")
+        for r in decisions:
+            r["score"] = float(r["score"])
+        before = _select(decisions, "a")
+        for r in decisions:
+            if r["card_id"] == "a":
+                r["score"] = 1 - r["score"]
+        self.assertEqual(_select(decisions, "a"), before)
+
     def test_nested_damage_selection_excludes_held_out_label(self):
         from card_grader.edge_calibration import compare_measurements
 

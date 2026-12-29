@@ -143,12 +143,121 @@ def audit(dataset, damage, reviews, output, predictor):
     return summary
 
 
+# Exploratory cutoffs only. "Clear" means no reported omission and no
+# detection; it is not a verified clean corner.
+_CUTOFFS = tuple(i / 20 for i in range(1, 20))
+
+
+def _evidence(row):
+    if row["reviewed_wear"] == "True":
+        return "reviewed"
+    if row["detected"] == "False":
+        return {"missed": "missed", "clear": "control"}.get(row["review"], "unknown")
+    return "unknown"
+
+
+def _rates(rows, decision):
+    positives = [r for r in rows if r["group"] in ("reviewed", "missed")]
+    controls = [r for r in rows if r["group"] == "control"]
+    if not positives or not controls:
+        raise ValueError("Both reported wear and control corners are needed")
+    hits = sum(decision(r) for r in positives)
+    alerts = sum(decision(r) for r in controls)
+    return dict(reported_total=len(positives), reported_worn=hits, control_total=len(controls),
+                control_worn=alerts, rate_gap=hits/len(positives) - alerts/len(controls))
+
+
+def _select(rows, held_out):
+    train = [r for r in rows if r["card_id"] != held_out]
+    def objective(t):
+        gap = _rates(train, lambda r: r["score"] > t)["rate_gap"]
+        return round(gap, 12), -round(abs(t-.5), 10), t
+    return max(_CUTOFFS, key=objective)
+
+
+def _auc(rows):
+    pos = np.array([r["score"] for r in rows if r["group"] in ("reviewed", "missed")])
+    neg = np.array([r["score"] for r in rows if r["group"] == "control"])
+    if not pos.size or not neg.size:
+        return None
+    diff = pos[:, None] - neg
+    return float((np.count_nonzero(diff > 0) + .5*np.count_nonzero(diff == 0)) / diff.size)
+
+
+def threshold_audit(scores, output):
+    """Reuse the frozen 38.28 scores, excluding reserved cards before selection."""
+    if output.exists():
+        raise ValueError("Choose a new output directory")
+    info = json.loads((scores / "summary.json").read_text(encoding="utf-8"))
+    rows, seen = [], set()
+    for row in _read(scores / "corners.csv"):
+        key = row["card_id"], row["region"]
+        score = float(row["worn_probability"])
+        if (not key[0] or key in seen or key[1] not in REGIONS["corners"] or not 0 <= score <= 1
+                or row["reserved"] != str(key[0] in info["reserved"])
+                or row["worn"] != str(score > info["threshold"])
+                or any(row[k] not in ("True", "False") for k in ("detected", "reviewed_wear"))):
+            raise ValueError(f"Invalid corner score: {key}")
+        seen.add(key)
+        if row["reserved"] == "False":
+            rows.append(dict(card_id=key[0], region=key[1], score=score,
+                             group=_evidence(row), original_worn=row["worn"] == "True"))
+    cards = sorted({r["card_id"] for r in rows})
+    if len(cards) < 3 or len(rows) != len(cards)*4:
+        raise ValueError("Expected complete four-corner groups")
+    sweep = []
+    for t in _CUTOFFS:
+        record = dict(threshold=t, **_rates(rows, lambda r: r["score"] > t))
+        for group in ("reviewed", "missed", "unknown"):
+            subset = [r for r in rows if r["group"] == group]
+            record[group + "_total"] = len(subset)
+            record[group + "_worn"] = sum(r["score"] > t for r in subset)
+        sweep.append(record)
+    by_card = {c: [r for r in rows if r["card_id"] == c] for c in cards}
+    thresholds = {c: _select(rows, c) for c in cards}
+    for r in rows:
+        r["held_out_threshold"] = thresholds[r["card_id"]]
+        r["held_out_worn"] = r["score"] > r["held_out_threshold"]
+    # Preserve within-card dependence in the uncertainty estimate.
+    rng = np.random.default_rng(42)
+    draws = [_auc([r for c in rng.choice(cards, len(cards)) for r in by_card[c]])
+             for _ in range(2000)]
+    valid = [a for a in draws if a is not None]
+    summary = dict(batch=info["batch"], model=info["model"], color_mode=info["color_mode"],
+                   cards=len(cards), corners=len(rows), excluded_cards=info["reserved"],
+                   proxy_labels_only=True, proxy_auc=_auc(rows), bootstrap_valid=len(valid),
+                   proxy_auc_ci95=np.quantile(valid, [.025, .975]).tolist() if len(valid) >= 1900 else None,
+                   original_threshold=info["threshold"], original=_rates(rows, lambda r: r["original_worn"]),
+                   held_out=_rates(rows, lambda r: r["held_out_worn"]),
+                   position={k: sum(r["original_worn"] for r in rows if r["region"] == k)
+                             for k in REGIONS["corners"]})
+    output.mkdir(parents=True, exist_ok=False)
+    for name, table in (("thresholds.csv", sweep), ("corner_decisions.csv", rows)):
+        with (output / name).open("x", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(table[0]))
+            writer.writeheader()
+            writer.writerows(table)
+    (output / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False), encoding="utf-8")
+    return summary
+
+
 if __name__ == "__main__":
-    from card_grader.wear_inference import CornerWearPredictor
     parser = ArgumentParser(description=__doc__)
-    for key in ("dataset", "damage", "reviews", "model", "output"):
-        parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--scores", type=Path, help="Reuse a 38.28 results directory for a threshold audit")
+    parser.add_argument("--output", type=Path, required=True)
+    for key in ("dataset", "damage", "reviews", "model"):
+        parser.add_argument("--" + key, type=Path)
     parser.add_argument("--device", default="auto")
     args = parser.parse_args()
-    predictor = CornerWearPredictor(args.model, device=args.device)
-    print(json.dumps(audit(args.dataset, args.damage, args.reviews, args.output, predictor), indent=2))
+    inputs = (args.dataset, args.damage, args.reviews, args.model)
+    if args.scores:
+        if any(inputs):
+            parser.error("--scores cannot be combined with inference inputs")
+        result = threshold_audit(args.scores, args.output)
+    else:
+        if not all(inputs):
+            parser.error("Provide --scores or all of --dataset, --damage, --reviews, --model")
+        from card_grader.wear_inference import CornerWearPredictor
+        predictor = CornerWearPredictor(args.model, device=args.device)
+        result = audit(args.dataset, args.damage, args.reviews, args.output, predictor)
+    print(json.dumps(result, indent=2))
