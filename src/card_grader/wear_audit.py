@@ -241,16 +241,184 @@ def threshold_audit(scores, output):
     return summary
 
 
+# Number of counterclockwise turns needed to put the physical corner at upper left.
+_TURNS = {"top_left": 0, "top_right": 1, "bottom_right": 2, "bottom_left": 3}
+_VIEWS = ("original", "rotate90", "rotate180", "rotate270",
+          "mirror", "mirror90", "mirror180", "mirror270", "neutral_margin")
+
+
+def _views(rgb, zones, region):
+    if (rgb.shape != (*zones.shape, 3) or zones.ndim != 2 or not (zones >= 128).any()
+            or not np.isin(zones, [0, 64, 128, 255]).all()):
+        raise ValueError("Invalid crop or measurement zones")
+    # Change only the exterior visible before the first tagged pixel, retaining
+    # the complete uncertain rim (64) and the original card interior.
+    turns = _TURNS[region]
+    z = np.rot90(zones, turns)
+    outside = np.zeros_like(z, dtype=bool)
+    for axis in (0, 1):
+        outside |= (~np.logical_or.accumulate(z != 0, axis=axis)
+                    & np.any(z != 0, axis=axis, keepdims=True))
+    neutral = rgb.copy()
+    neutral[np.rot90(outside, -turns)] = 127
+    return [np.ascontiguousarray(np.rot90(base, k))
+            for base in (rgb, np.fliplr(rgb)) for k in range(4)] + [neutral]
+
+
+def _predict_views(dataset, predictor, batch_size=16):
+    import torch
+    from card_grader.wear_classifier import worn_probability
+
+    tensors, keys, predictions = [], [], {}
+
+    def flush():
+        features = predictor.encoder.encode(torch.stack(tensors)).numpy()
+        scores = worn_probability(predictor.classifier, features)
+        for (key, name), score in zip(keys, scores, strict=True):
+            if not 0 <= score <= 1:
+                raise ValueError("Invalid prediction")
+            predictions[key][name] = float(score)
+        tensors.clear()
+        keys.clear()
+
+    for row in _read(dataset / "regions.csv"):
+        if row["kind"] != "corners":
+            continue
+        key = (row["card_id"], row["region"])
+        if key in predictions:
+            raise ValueError("Duplicate crop")
+        predictions[key] = {}
+        views = _views(_load(dataset, row["images"]), _load(dataset, row["zones"]), key[1])
+        for name, view in zip(_VIEWS, views, strict=True):
+            tensors.append(predictor.encoder.preprocess(Image.fromarray(view)))
+            keys.append((key, name))
+            if len(keys) >= batch_size:
+                flush()
+    if keys:
+        flush()
+    return predictions
+
+
+def _paired_auc_intervals(rows, variants, draws=2000):
+    """Descriptive 95% intervals for differences from original, resampling whole cards."""
+    cards = {card: i for i, card in enumerate(sorted({r["card_id"] for r in rows}))}
+    pos = [r for r in rows if r["group"] in ("reviewed", "missed")]
+    neg = [r for r in rows if r["group"] == "control"]
+    n = len(cards)
+    counts = np.random.default_rng(42).multinomial(n, np.full(n, 1/n), size=draws)
+    left = counts[:, [cards[r["card_id"]] for r in pos]].astype(float)
+    right = counts[:, [cards[r["card_id"]] for r in neg]].astype(float)
+    denom = left.sum(axis=1) * right.sum(axis=1)
+    valid = denom > 0
+
+    def samples(key):
+        diff = np.subtract.outer([r[key] for r in pos], [r[key] for r in neg])
+        wins = (diff > 0) + .5 * (diff == 0)
+        return ((left @ wins) * right).sum(axis=1)[valid] / denom[valid]
+
+    original = samples("original")
+    return {key: np.quantile(samples(key) - original, [.025, .975]).tolist()
+            for key in variants}
+
+
+def _orientation_report(scores, predictions, output):
+    info = json.loads((scores / "summary.json").read_text(encoding="utf-8"))
+    corners = _read(scores / "corners.csv")
+    threshold = info["threshold"]
+    data, errors = [], []
+    seen = set()
+    for r in corners:
+        card, name = key = r["card_id"], r["region"]
+        if (key in seen or key not in predictions or name not in _TURNS
+                or str(card in info["reserved"]) != r["reserved"]):
+            raise ValueError(f"Inconsistent corner: {key}")
+        seen.add(key)
+        p = predictions[key]
+        error = abs(p["original"] - float(r["worn_probability"]))
+        if error > 1e-4 or (p["original"] > threshold) != (r["worn"] == "True"):
+            raise ValueError(f"Original prediction mismatch: {key}")
+        errors.append(error)
+        rotations = [p[v] for v in _VIEWS[:4]]
+        all_views = [p[v] for v in _VIEWS[:8]]
+        data.append(dict(card_id=card, region=name, reserved=card in info["reserved"],
+                         group=_evidence(r), **p, canonical=rotations[_TURNS[name]],
+                         mean_four=mean(rotations), mean_eight=mean(all_views),
+                         orientation_range=max(all_views)-min(all_views),
+                         switched=min(all_views) <= threshold < max(all_views)))
+    main = [r for r in data if not r["reserved"]]
+    groups = {r["card_id"]: {} for r in main}
+    for r in main:
+        groups[r["card_id"]][r["region"]] = r
+    if (len(predictions) != len(data) or not main or any(set(g) != set(_TURNS) for g in groups.values())):
+        raise ValueError("Missing or repeated corners")
+    refs = _read(scores / "cards_loo.csv")
+    if any(c["card_id"] not in groups for c in refs):
+        raise ValueError("Unexpected card in subgrade comparison")
+    summary = dict(batch=info["batch"], model=info["model"], color_mode=info["color_mode"],
+                   threshold=threshold, max_replay_error=max(errors), total_crops=len(data),
+                   main_crops=len(main), reserved=info["reserved"], proxy_labels_only=True,
+                   switches=sum(r["switched"] for r in main),
+                   mean_range=mean(r["orientation_range"] for r in main), variants={})
+    # Each source crop appears once in each destination position under rotation.
+    summary["destination_worn"] = {
+        target: sum(r[_VIEWS[(_TURNS[r["region"]] - turn) % 4]] > threshold for r in main)
+        for target, turn in _TURNS.items()}
+    predictions_loo = []
+    for variant in (*_VIEWS, "canonical", "mean_four", "mean_eight"):
+        observations = [dict(group=r["group"], score=r[variant]) for r in main]
+        cards = [dict(card_id=c["card_id"], actual=float(c["actual"]),
+                      damage_ratio=float(c["damage_ratio"]),
+                      mean_worn=mean(r[variant] for r in groups[c["card_id"]].values())) for c in refs]
+        folds, metrics = _compare(cards)
+        predictions_loo.extend(dict(variant=variant, **fold) for fold in folds)
+        summary["variants"][variant] = dict(
+            worn=sum(r[variant] > threshold for r in main),
+            changed=sum((r[variant] > threshold) != (r["original"] > threshold) for r in main),
+            mean_abs_shift=mean(abs(r[variant] - r["original"]) for r in main),
+            missed_worn=sum(r[variant] > threshold and r["group"] == "missed" for r in main),
+            **_rates(observations, lambda x: x["score"] > threshold), proxy_auc=_auc(observations),
+            rho=_spearman([c["mean_worn"] for c in cards], [c["actual"] for c in cards]),
+            loo=metrics)
+    summary["proxy_auc_delta_vs_original_card_bootstrap_95"] = _paired_auc_intervals(
+        main, summary["variants"])
+    output.mkdir(parents=True, exist_ok=False)
+    for name, table in (("orientations.csv", data), ("orientation_loo.csv", predictions_loo)):
+        with (output / name).open("x", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(table[0]))
+            writer.writeheader()
+            writer.writerows(table)
+    (output / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False), encoding="utf-8")
+    return summary
+
+
+def orientation_audit(scores, dataset, model, output, device):
+    from card_grader.wear_inference import CornerWearPredictor
+    if output.exists():
+        raise ValueError("Choose a new output directory")
+    info = json.loads((scores / "summary.json").read_text(encoding="utf-8"))
+    if info["batch"] != json.loads((dataset / "summary.json").read_text(encoding="utf-8"))["batch"]:
+        raise ValueError("Wrong annotation batch")
+    predictor = CornerWearPredictor(model, device=device)
+    if predictor.color_mode != info["color_mode"]:
+        raise ValueError("Wrong preprocessing mode")
+    return _orientation_report(scores, _predict_views(dataset, predictor), output)
+
+
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--scores", type=Path, help="Reuse a 38.28 results directory for a threshold audit")
+    parser.add_argument("--orientation", action="store_true", help="Compare corner poses and exterior masking")
+    parser.add_argument("--scores", type=Path, help="Reuse 38.28 scores for threshold or orientation analysis")
     parser.add_argument("--output", type=Path, required=True)
     for key in ("dataset", "damage", "reviews", "model"):
         parser.add_argument("--" + key, type=Path)
     parser.add_argument("--device", default="auto")
     args = parser.parse_args()
     inputs = (args.dataset, args.damage, args.reviews, args.model)
-    if args.scores:
+    if args.orientation:
+        if not (args.scores and args.model and args.dataset) or args.reviews or args.damage:
+            parser.error("--orientation requires --scores, --model and --dataset")
+        result = orientation_audit(args.scores, args.dataset, args.model, args.output, args.device)
+    elif args.scores:
         if any(inputs):
             parser.error("--scores cannot be combined with inference inputs")
         result = threshold_audit(args.scores, args.output)

@@ -166,3 +166,34 @@ def test_wear_comparison_holds_out_card_grade():
         assert changed[0][k] == rows[0][k]
     with pytest.raises(ValueError, match="distinct"):
         _compare(cards + [cards[0]])
+
+
+def test_corner_views_preserve_rim_and_align_asymmetric_crops():
+    from card_grader.wear_audit import _views, _TURNS
+
+    rgb = np.arange(6*9*3, dtype=np.uint8).reshape(6, 9, 3)
+    zones = np.zeros((6, 9), dtype=np.uint8)
+    zones[1:, 1:] = 64
+    zones[2:, 2:] = 128
+    zones[4:, 4:] = 0
+    original = rgb.copy()
+    for name, k in _TURNS.items():
+        crop, band = np.rot90(rgb, -k), np.rot90(zones, -k)
+        views = _views(crop, band, name)
+        np.testing.assert_array_equal(views[k], original)
+        np.testing.assert_array_equal(views[4], np.fliplr(crop))
+        neutral = np.rot90(views[-1], k)
+        np.testing.assert_array_equal(neutral[1:, 1:], original[1:, 1:])
+        assert np.all(neutral[0, 1:] == 127)
+        assert np.all(neutral[1:, 0] == 127)
+        assert all(v.flags.c_contiguous for v in views)
+    np.testing.assert_array_equal(rgb, original)
+
+
+def test_paired_auc_resamples_both_groups_of_each_card_together():
+    from card_grader.wear_audit import _paired_auc_intervals
+
+    rows = [dict(card_id=i, group=group, original=.5, fixed=score)
+            for i in range(5) for group, score in (("missed", .8), ("control", .2))]
+    intervals = _paired_auc_intervals(rows, ["original", "fixed"], draws=100)
+    assert intervals == {"original": [0., 0.], "fixed": [.5, .5]}
