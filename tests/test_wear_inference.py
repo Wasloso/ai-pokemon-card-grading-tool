@@ -151,3 +151,18 @@ def test_cli_missing_model(tmp_path):
     output = tmp_path / "result"
     assert main([str(image), "--output", str(output), "--corners", "80", "60", "709", "60", "709", "939", "80", "939", "--wear-model", str(tmp_path / "missing")]) == 1
     assert not output.exists()
+
+
+def test_wear_comparison_holds_out_card_grade():
+    from card_grader.wear_audit import _compare
+    cards = [dict(card_id=str(i), actual=9 if i < 5 else 8,
+                  damage_ratio=(i if i < 5 else i + 10)/1000, mean_worn=(9-i)/10) for i in range(10)]
+    rows, scores = _compare(cards)
+    assert scores["whitening"]["mae"] == 0
+    assert rows[0]["average"] == (rows[0]["whitening"] + rows[0]["wear"]) / 2
+    cards[0]["actual"] = 7
+    changed, _ = _compare(cards)
+    for k in ("wear", "whitening", "average"):
+        assert changed[0][k] == rows[0][k]
+    with pytest.raises(ValueError, match="distinct"):
+        _compare(cards + [cards[0]])
