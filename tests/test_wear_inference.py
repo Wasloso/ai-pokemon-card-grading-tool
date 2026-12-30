@@ -232,3 +232,36 @@ def test_input_profile_excludes_validation_and_test(tmp_path):
     manifest.write_bytes(b"split,crop_path\ntrain,a.png\n")
     with pytest.raises(ValueError, match="manifest"):
         _training_profile(manifest, tmp_path)
+
+
+def test_transfer_keeps_held_card_out_of_fit():
+    from card_grader.wear_transfer import _oof, _scores
+
+    rows = [dict(card_id=str(i), fold=i, original=.2, detected_px=0, group=group)
+            for i in range(4) for group in ("control", "missed")]
+    features = {mode: np.random.default_rng(seed).normal(size=(8, 6))
+                for seed, mode in enumerate(("grayscale", "rgb"))}
+    before = _oof(rows, features)
+    rows[0]["group"] = "missed"
+    after = _oof(rows, features)
+    for key in before:
+        np.testing.assert_array_equal(before[key][:2], after[key][:2])
+    with pytest.raises(ValueError, match="Shared"):
+        _scores(rows, features, np.arange(8) % 2 == 0, np.arange(8) % 2 == 1)
+
+
+def test_transfer_nested_calibration_excludes_outer_fold():
+    from card_grader.wear_transfer import _oof
+
+    rows = [dict(card_id=str(i), fold=i, original=.2, detected_px=0, group=group)
+            for i in range(4) for group in ("control", "missed")]
+    features = {mode: np.random.default_rng(seed).normal(size=(8, 4))
+                for seed, mode in enumerate(("grayscale", "rgb"))}
+    before = _oof(rows, features, exclude=0)
+    for x in features.values():
+        x[:2] += 1000
+    rows[0]["group"] = "missed"
+    after = _oof(rows, features, exclude=0)
+    for key in before:
+        assert np.isnan(after[key][:2]).all()
+        np.testing.assert_array_equal(before[key][2:], after[key][2:])
