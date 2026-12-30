@@ -57,7 +57,7 @@ class CapabilitiesResponse(BaseModel):
 
 
 def _load_wear_predictor(settings: WebSettings) -> "WearPredictor":
-    from card_grader.wear_inference import CornerWearPredictor
+    from card_grader.ml.wear_inference import CornerWearPredictor
 
     if settings.wear_model is None:
         raise ValueError("Wear model is not configured")
@@ -131,8 +131,8 @@ def _create_analysis(
     """Validate the upload, run the shared pipeline and retain successful results."""
     # Lazy imports: health checks do not need the image analysis stack
     from card_grader.analysis import analyze_card
-    from card_grader.geometry import CardOutlineNotFoundError
-    from card_grader.images import MAX_BYTES, decode_image_with_suffix
+    from card_grader.vision.geometry import CardOutlineNotFoundError
+    from card_grader.vision.images import MAX_BYTES, decode_image_with_suffix
 
     wear_options = _wear_options(corner_wear, predictor)
     data = image.file.read(MAX_BYTES + 1)
@@ -348,7 +348,7 @@ def _load_analysis(
 
 
 def _verified_source(directory: Path, session: dict[str, Any]) -> Path:
-    from card_grader.images import MAX_BYTES, SOURCE_FILENAMES
+    from card_grader.vision.images import MAX_BYTES, SOURCE_FILENAMES
 
     name = session.get("source_file")
     if not isinstance(name, str) or name not in SOURCE_FILENAMES:
@@ -443,10 +443,10 @@ def _correct_analysis(
         else:
             from PIL import Image
 
-            from card_grader.centering import draw_centering
-            from card_grader.images import load_image
-            from card_grader.manual_centering import centering_from_preview
-            from card_grader.manual_geometry import CARD_HEIGHT, CARD_WIDTH
+            from card_grader.vision.centering import draw_centering
+            from card_grader.vision.images import load_image
+            from card_grader.manual.manual_centering import centering_from_preview
+            from card_grader.manual.manual_geometry import CARD_HEIGHT, CARD_WIDTH
 
             centering = centering_from_preview(correction.preview_lines, report)
             padding = report["preview_padding"]
@@ -500,7 +500,7 @@ def _correct_analysis(
 def _damage_snapshot(settings, analysis_id, name, side):
     import numpy as np
     from PIL import Image
-    from card_grader.manual_damage import restore_region, section_name
+    from card_grader.manual.manual_damage import restore_region, section_name
 
     directory, session, results, report = _load_snapshot(settings, analysis_id, side)
     try:
@@ -522,8 +522,8 @@ def _damage_snapshot(settings, analysis_id, name, side):
 
 def _save_damage(settings, analysis_id, name, correction, side):
     from PIL import Image
-    from card_grader.manual_damage import compare_components, corrected_report, section_name, unpack_mask
-    from card_grader.whitening import draw_whitening
+    from card_grader.manual.manual_damage import compare_components, corrected_report, section_name, unpack_mask
+    from card_grader.damage.whitening import draw_whitening
     import numpy as np
 
     directory, session, results, report, region, old = _damage_snapshot(settings, analysis_id, name, side)
@@ -762,7 +762,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
 
     @app.get("/api/analyses/{analysis_id}/grades", tags=["analyses"])
     def get_grades(analysis_id: str, response: Response) -> dict[str, Any]:
-        from card_grader.grading_engine import estimate_grades
+        from card_grader.grading.grading_engine import estimate_grades
 
         # Read both current revisions atomically with respect to corrections.
         with correction_lock:
@@ -775,7 +775,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             try:
                 grades = estimate_grades(*reports)
                 if len(reports) == 2:
-                    from card_grader.bgs_validation import paired_preview
+                    from card_grader.grading.bgs_preview import paired_preview
                     comparison = paired_preview(reports, grades)
                     if comparison is not None:
                         grades["bgs_preview"] = comparison
@@ -840,7 +840,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     def get_damage_editor(analysis_id: str, region: str, response: Response, side: CardSide | None = None):
         import numpy as np
         from PIL import Image
-        from card_grader.manual_damage import pack_mask, section_name
+        from card_grader.manual.manual_damage import pack_mask, section_name
         with correction_lock:
             _, session, results, _, damage, mask = _damage_snapshot(settings, analysis_id, region, side)
             result = dict(revision=session.get("active_revision") or "original", width=mask.shape[1],

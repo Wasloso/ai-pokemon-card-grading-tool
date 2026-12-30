@@ -7,21 +7,21 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from card_grader.geometry import detect_card_corners, rectify_card
-from card_grader.inner_guidance import recover_back_outline
-from card_grader.front_guidance import recover_front_outline
-from card_grader.images import load_image
-from card_grader.regions import extract_corner_regions
-from card_grader.edge_quality import assess_edge_quality
-from card_grader.centering import draw_centering, measure_centering, measure_front_centering, recover_slab_centering
-from card_grader.card_layout import classify_layout
-from card_grader.capture_quality import assess_capture_quality
-from card_grader.damage_regions import extract_damage_regions
-from card_grader.damage_metrics import measure_damage, summarize_damage
-from card_grader.damage_severity import assess_damage_severity
-from card_grader.edge_regions import extract_edge_regions
-from card_grader.edge_whitening import EdgeWhiteningVersion, detect_edge_whitening
-from card_grader.whitening import (
+from card_grader.vision.geometry import detect_card_corners, rectify_card
+from card_grader.vision.inner_guidance import recover_back_outline
+from card_grader.vision.front_guidance import recover_front_outline
+from card_grader.vision.images import load_image
+from card_grader.vision.regions import extract_corner_regions
+from card_grader.vision.edge_quality import assess_edge_quality
+from card_grader.vision.centering import draw_centering, measure_centering, measure_front_centering, recover_slab_centering
+from card_grader.vision.card_layout import classify_layout
+from card_grader.vision.capture_quality import assess_capture_quality
+from card_grader.damage.damage_regions import extract_damage_regions
+from card_grader.damage.damage_metrics import measure_damage, summarize_damage
+from card_grader.damage.damage_severity import assess_damage_severity
+from card_grader.damage.edge_regions import extract_edge_regions
+from card_grader.damage.edge_whitening import EdgeWhiteningVersion, detect_edge_whitening
+from card_grader.damage.whitening import (
     WHITENING_PROFILES,
     CornerWhiteningVersion,
     corner_whitening_method,
@@ -29,7 +29,7 @@ from card_grader.whitening import (
     draw_whitening,
     is_near_grayscale,
 )
-from card_grader.manual_geometry import corners_from_preview
+from card_grader.manual.manual_geometry import corners_from_preview
 
 # The optional corner wear predictor could not load or predict
 class WearAnalysisError(RuntimeError):
@@ -297,7 +297,7 @@ def analyze_card(
     if wear_model is not None or predictor is not None:
         try:
             if predictor is None:
-                from card_grader.wear_inference import CornerWearPredictor
+                from card_grader.ml.wear_inference import CornerWearPredictor
 
                 predictor = CornerWearPredictor(wear_model, device=wear_device)
 
