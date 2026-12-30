@@ -68,7 +68,21 @@ def phash(image):
     return int.from_bytes(np.packbits(block > np.median(block)).tobytes(), "big")
 
 
+def fixed_corner(box, size):
+    """Use only the quadrant of a V4 annotation, never its size or inset."""
+    w, h = size
+    side = round(min(w, h) / 8)
+    x0, y0, x1, y1 = box
+    if side < 1 or x0 + x1 == w or y0 + y1 == h:
+        raise ValueError(f"Ambiguous corner: {box}")
+    x = w - side if x0 + x1 > w else 0
+    y = h - side if y0 + y1 > h else 0
+    return (x, y, x + side, y + side)
+
+
 def prepare(args):
+    fixed_digests = {}
+    conflicts = set()
     rejected = Counter()
     groups = sources(args, rejected)
     seen, hashes, crops, rows = set(), [], set(), []
@@ -93,6 +107,19 @@ def prepare(args):
                     rejected["duplicate_crop"] += 1
                     continue
                 crops.add(digest)
+                # Select the 38.44 cohort before changing crop geometry.
+                if dataset == "v4" and not args.legacy_v4:
+                    box = fixed_corner(box, image.size)
+                    digest = hashlib.sha256(
+                        image.crop(box).convert("L").tobytes()
+                    ).digest()
+                if digest in fixed_digests:
+                    prior = fixed_digests[digest]
+                    if rows[prior]["label"] != label:
+                        conflicts.add(prior)
+                    rejected["duplicate_fixed_crop"] += 1
+                    continue
+                fixed_digests[digest] = len(rows)
                 rows.append(
                     {
                         "dataset": dataset,
@@ -103,6 +130,9 @@ def prepare(args):
                         "label": label,
                     }
                 )
+    if conflicts:
+        rejected["removed_conflicting_original"] = len(conflicts)
+        rows = [r for i, r in enumerate(rows) if i not in conflicts]
     print("Excluded", dict(rejected))
     (args.output / "excluded.json").write_text(json.dumps(dict(rejected)))
     return rows
@@ -183,6 +213,9 @@ def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("v2", "v4", "bgs", "ratings", "output"):
         parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument(
+        "--legacy-v4", action="store_true", help="Replay 38.44 annotation-sized crops"
+    )
     parser.add_argument("--weights", type=Path)
     parser.add_argument("--batch", type=int, default=32)
     parser.add_argument(
