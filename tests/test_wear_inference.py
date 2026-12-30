@@ -265,3 +265,23 @@ def test_transfer_nested_calibration_excludes_outer_fold():
     for key in before:
         assert np.isnan(after[key][:2]).all()
         np.testing.assert_array_equal(before[key][2:], after[key][2:])
+
+
+def test_triage_random_workload_matches_each_card():
+    from card_grader.wear_triage import evaluate
+    cards = {"a": [dict(group="missed", region="left"), dict(group="control", region="right")],
+             "b": [dict(group="missed", region="left")]}
+    result = evaluate(cards, {("a", "left"), ("b", "left")})
+    assert result["matched_random_expected"] == 1.5
+    assert result["random_probability_at_least_as_many"] == .5
+    assert result["mixed_hits"] == result["mixed_selected"] == 1
+    assert result["missed_hits"] == 2
+
+
+def test_triage_empty_and_full_workload():
+    from card_grader.wear_triage import evaluate
+    cards = {"a": [dict(group="missed", region="left"), dict(group="control", region="right")]}
+    for chosen in (set(), {("a", "left"), ("a", "right")}):
+        result = evaluate(cards, chosen)
+        assert result["random_probability_at_least_as_many"] == 1
+        assert result["gain"] == 0
