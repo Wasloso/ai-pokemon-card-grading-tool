@@ -265,7 +265,52 @@ def _views(rgb, zones, region):
             for base in (rgb, np.fliplr(rgb)) for k in range(4)] + [neutral]
 
 
-def _predict_views(dataset, predictor, batch_size=16):
+_INPUTS = ("original", "normalize", "clahe", "histogram", "resolution")
+
+
+def _training_profile(manifest, model):
+    import hashlib
+    metrics = json.loads((model / "metrics.json").read_text(encoding="utf-8"))
+    digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    if digest != metrics["manifest_sha256"] or digest != metrics["feature_metadata"]["manifest_sha256"]:
+        raise ValueError("Wrong training manifest")
+    stats = []
+    hist = np.zeros(256)
+    for r in _read(manifest):
+        if r["split"] != "train":
+            continue
+        x = cv2.cvtColor(_load(manifest.parent, r["crop_path"]), cv2.COLOR_RGB2GRAY)
+        stats.append((x.mean(), x.std(), max(x.shape)))
+        hist += np.bincount(x.ravel(), minlength=256) / x.size
+    if len(stats) != metrics["feature_metadata"]["splits"]["train"]:
+        raise ValueError("Incomplete training split")
+    brightness, contrast, side = np.median(stats, axis=0)
+    return dict(manifest_sha256=digest, training_crops=len(stats), brightness=float(brightness),
+                contrast=float(contrast), long_side=int(round(side)), cdf=(hist / len(stats)).cumsum().tolist(),
+                clahe_clip=2.0, clahe_grid=4)
+
+
+def _input_views(rgb, profile):
+    # Transform native luminance before the standard aspect-preserving model resize.
+    x = np.asarray(Image.fromarray(rgb).convert("L"))
+    if x.std() > 0:
+        norm = (x.astype(float) - x.mean()) * profile["contrast"] / x.std() + profile["brightness"]
+        norm = np.clip(np.rint(norm), 0, 255).astype(np.uint8)
+        hist = np.bincount(x.ravel(), minlength=256)
+        mid = (hist.cumsum() - hist * .5) / x.size
+        lut = np.searchsorted(profile["cdf"], mid).clip(0, 255).astype(np.uint8)
+        matched = lut[x]
+    else:
+        norm = matched = x
+    grid = profile["clahe_grid"]
+    local = cv2.createCLAHE(profile["clahe_clip"], (grid, grid)).apply(x)
+    ratio = profile["long_side"] / max(x.shape)
+    size = tuple(max(1, round(d * ratio)) for d in x.shape[::-1])
+    scaled = cv2.resize(x, size, interpolation=cv2.INTER_AREA if ratio < 1 else cv2.INTER_CUBIC)
+    return [rgb, norm, local, matched, scaled]
+
+
+def _predict_views(dataset, predictor, batch_size=16, *, profile=None):
     import torch
     from card_grader.wear_classifier import worn_probability
 
@@ -288,8 +333,12 @@ def _predict_views(dataset, predictor, batch_size=16):
         if key in predictions:
             raise ValueError("Duplicate crop")
         predictions[key] = {}
-        views = _views(_load(dataset, row["images"]), _load(dataset, row["zones"]), key[1])
-        for name, view in zip(_VIEWS, views, strict=True):
+        rgb = _load(dataset, row["images"])
+        if profile is None:
+            names, views = _VIEWS, _views(rgb, _load(dataset, row["zones"]), key[1])
+        else:
+            names, views = _INPUTS, _input_views(rgb, profile)
+        for name, view in zip(names, views, strict=True):
             tensors.append(predictor.encoder.preprocess(Image.fromarray(view)))
             keys.append((key, name))
             if len(keys) >= batch_size:
@@ -321,7 +370,7 @@ def _paired_auc_intervals(rows, variants, draws=2000):
             for key in variants}
 
 
-def _orientation_report(scores, predictions, output):
+def _variant_report(scores, predictions, output, profile=None):
     info = json.loads((scores / "summary.json").read_text(encoding="utf-8"))
     corners = _read(scores / "corners.csv")
     threshold = info["threshold"]
@@ -338,6 +387,10 @@ def _orientation_report(scores, predictions, output):
         if error > 1e-4 or (p["original"] > threshold) != (r["worn"] == "True"):
             raise ValueError(f"Original prediction mismatch: {key}")
         errors.append(error)
+        if profile is not None:
+            data.append(dict(card_id=card, region=name, reserved=card in info["reserved"],
+                             group=_evidence(r), **p))
+            continue
         rotations = [p[v] for v in _VIEWS[:4]]
         all_views = [p[v] for v in _VIEWS[:8]]
         data.append(dict(card_id=card, region=name, reserved=card in info["reserved"],
@@ -356,15 +409,21 @@ def _orientation_report(scores, predictions, output):
         raise ValueError("Unexpected card in subgrade comparison")
     summary = dict(batch=info["batch"], model=info["model"], color_mode=info["color_mode"],
                    threshold=threshold, max_replay_error=max(errors), total_crops=len(data),
-                   main_crops=len(main), reserved=info["reserved"], proxy_labels_only=True,
-                   switches=sum(r["switched"] for r in main),
-                   mean_range=mean(r["orientation_range"] for r in main), variants={})
-    # Each source crop appears once in each destination position under rotation.
-    summary["destination_worn"] = {
-        target: sum(r[_VIEWS[(_TURNS[r["region"]] - turn) % 4]] > threshold for r in main)
-        for target, turn in _TURNS.items()}
+                   main_crops=len(main), reserved=info["reserved"], proxy_labels_only=True, variants={})
+    if profile is None:
+        variants = (*_VIEWS, "canonical", "mean_four", "mean_eight")
+        files = ("orientations.csv", "orientation_loo.csv")
+        summary.update(switches=sum(r["switched"] for r in main),
+                       mean_range=mean(r["orientation_range"] for r in main))
+        summary["destination_worn"] = {
+            target: sum(r[_VIEWS[(_TURNS[r["region"]] - turn) % 4]] > threshold for r in main)
+            for target, turn in _TURNS.items()}
+    else:
+        variants = _INPUTS
+        files = ("preprocessing.csv", "preprocessing_loo.csv")
+        summary["training_profile"] = profile
     predictions_loo = []
-    for variant in (*_VIEWS, "canonical", "mean_four", "mean_eight"):
+    for variant in variants:
         observations = [dict(group=r["group"], score=r[variant]) for r in main]
         cards = [dict(card_id=c["card_id"], actual=float(c["actual"]),
                       damage_ratio=float(c["damage_ratio"]),
@@ -379,10 +438,18 @@ def _orientation_report(scores, predictions, output):
             **_rates(observations, lambda x: x["score"] > threshold), proxy_auc=_auc(observations),
             rho=_spearman([c["mean_worn"] for c in cards], [c["actual"] for c in cards]),
             loo=metrics)
+        if profile is not None:
+            errors_by_card = np.array([abs(f["wear"] - f["actual"]) for f in folds])
+            if variant == "original":
+                baseline = errors_by_card
+            delta = errors_by_card - baseline
+            summary["variants"][variant]["wear_vs_original"] = dict(
+                improved=int((delta < 0).sum()), unchanged=int((delta == 0).sum()),
+                worse=int((delta > 0).sum()), mae_delta=float(delta.mean()))
     summary["proxy_auc_delta_vs_original_card_bootstrap_95"] = _paired_auc_intervals(
         main, summary["variants"])
     output.mkdir(parents=True, exist_ok=False)
-    for name, table in (("orientations.csv", data), ("orientation_loo.csv", predictions_loo)):
+    for name, table in ((files[0], data), (files[1], predictions_loo)):
         with (output / name).open("x", encoding="utf-8", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=list(table[0]))
             writer.writeheader()
@@ -391,7 +458,11 @@ def _orientation_report(scores, predictions, output):
     return summary
 
 
-def orientation_audit(scores, dataset, model, output, device):
+def _orientation_report(scores, predictions, output):
+    return _variant_report(scores, predictions, output)
+
+
+def orientation_audit(scores, dataset, model, output, device, *, training_manifest=None):
     from card_grader.wear_inference import CornerWearPredictor
     if output.exists():
         raise ValueError("Choose a new output directory")
@@ -401,23 +472,32 @@ def orientation_audit(scores, dataset, model, output, device):
     predictor = CornerWearPredictor(model, device=device)
     if predictor.color_mode != info["color_mode"]:
         raise ValueError("Wrong preprocessing mode")
-    return _orientation_report(scores, _predict_views(dataset, predictor), output)
+    profile = None
+    if training_manifest is not None:
+        if predictor.color_mode != "grayscale":
+            raise ValueError("This input comparison requires a grayscale model")
+        profile = _training_profile(training_manifest, model)
+    return _variant_report(scores, _predict_views(dataset, predictor, profile=profile), output, profile)
 
 
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--orientation", action="store_true", help="Compare corner poses and exterior masking")
-    parser.add_argument("--scores", type=Path, help="Reuse 38.28 scores for threshold or orientation analysis")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preprocessing", type=Path, metavar="TRAINING_MANIFEST",
+                      help="Compare native grayscale transforms using only the training split")
+    mode.add_argument("--orientation", action="store_true", help="Compare corner poses and exterior masking")
+    parser.add_argument("--scores", type=Path, help="Reuse 38.28 scores for threshold, orientation or input analysis")
     parser.add_argument("--output", type=Path, required=True)
     for key in ("dataset", "damage", "reviews", "model"):
         parser.add_argument("--" + key, type=Path)
     parser.add_argument("--device", default="auto")
     args = parser.parse_args()
     inputs = (args.dataset, args.damage, args.reviews, args.model)
-    if args.orientation:
+    if args.orientation or args.preprocessing:
         if not (args.scores and args.model and args.dataset) or args.reviews or args.damage:
-            parser.error("--orientation requires --scores, --model and --dataset")
-        result = orientation_audit(args.scores, args.dataset, args.model, args.output, args.device)
+            parser.error("View comparison requires --scores, --model and --dataset")
+        result = orientation_audit(args.scores, args.dataset, args.model, args.output, args.device,
+                                   training_manifest=args.preprocessing)
     elif args.scores:
         if any(inputs):
             parser.error("--scores cannot be combined with inference inputs")

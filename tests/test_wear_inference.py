@@ -197,3 +197,38 @@ def test_paired_auc_resamples_both_groups_of_each_card_together():
             for i in range(5) for group, score in (("missed", .8), ("control", .2))]
     intervals = _paired_auc_intervals(rows, ["original", "fixed"], draws=100)
     assert intervals == {"original": [0., 0.], "fixed": [.5, .5]}
+
+
+def test_native_input_views_keep_original_and_preserve_aspect():
+    from card_grader.wear_audit import _input_views
+
+    profile = dict(brightness=110, contrast=24, clahe_clip=2., clahe_grid=4,
+                   cdf=np.arange(1, 257) / 256, long_side=32)
+    rgb = np.repeat(np.arange(128, dtype=np.uint8).reshape(8, 16, 1), 3, axis=2)
+    before = rgb.copy()
+    original, norm, local, matched, scaled = _input_views(rgb, profile)
+    np.testing.assert_array_equal(original, before)
+    assert norm.shape == local.shape == matched.shape == (8, 16)
+    assert abs(norm.mean() - 110) < .5 and abs(norm.std() - 24) < .5
+    assert np.all(np.diff(matched.ravel().astype(int)) >= 0)
+    assert scaled.shape == (16, 32)
+    flat = _input_views(np.full_like(rgb, 52), profile)
+    assert np.all(flat[1] == 52) and np.all(flat[3] == 52)
+
+
+def test_input_profile_excludes_validation_and_test(tmp_path):
+    import hashlib
+    from card_grader.wear_audit import _training_profile
+
+    manifest = tmp_path / "manifest.csv"
+    manifest.write_bytes(b"split,crop_path\ntrain,a.png\nvalid,b.png\ntest,c.png\n")
+    Image.new("RGB", (20, 15), (50, 50, 50)).save(tmp_path / "a.png")
+    digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    meta = dict(manifest_sha256=digest, splits={"train": 1})
+    (tmp_path / "metrics.json").write_text(json.dumps(dict(manifest_sha256=digest, feature_metadata=meta)))
+    result = _training_profile(manifest, tmp_path)
+    assert result["brightness"] == 50 and result["long_side"] == 20
+    assert result["cdf"][49:51] == [0, 1]
+    manifest.write_bytes(b"split,crop_path\ntrain,a.png\n")
+    with pytest.raises(ValueError, match="manifest"):
+        _training_profile(manifest, tmp_path)
